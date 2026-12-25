@@ -46,7 +46,7 @@ Job 与产物：
 | `esp` | `esp-<run>` | rEFInd ESP（`esp.img` / `esp.simg`） |
 | `wifi-userspace` | `a3-wifi-userspace-<run>` | WiFi 用户态安装包 |
 | `kernel` | `kernel-boot-<run>` | `a3-kernel-boot.tar.gz`（Image、DTB、模块、固件、`install.sh`） |
-| `rootfs` | `a3-rootfs-<flavor>-simg-<run>`、`a3-rootfs-<flavor>-img-<run>` | fnOS / Debian / Alpine rootfs 镜像 |
+| `rootfs` | `a3-rootfs-{uefi,debian,alpine}-simg-<run>`、`a3-rootfs-{uefi,debian,alpine}-img-<run>` | fnOS / Debian / Alpine rootfs 镜像 |
 | `disk` | `a3-disk-<flavor>-<run>` | 可写卡镜像（GPT + rootfs，`.img.gz`） |
 
 rootfs 的 flavor 与文件名：
