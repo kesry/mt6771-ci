@@ -71,6 +71,7 @@ CI 已经能直接出 rootfs 镜像；如果只想在**现有 rootfs**里更新�
 | `a3-wifi-userspace-<ver>.tar.gz` | `a3-wifi-userspace-<run>` | 可选：只更新 `a3wcn` 与 WiFi 服务 |
 | `a3-rootfs-<flavor>.img` 或 `.simg` | `a3-rootfs-<flavor>-img-<run>` / `-simg-<run>` | 要修改的 rootfs |
 | `a3-disk-<flavor>.img.gz` | `a3-disk-<flavor>-<run>` | 直接写 microSD 的卡镜像 |
+| `APRDEB_WIFI` | **从你自己的手机提取** | 本机 WiFi 的 MAC / 国家码 / 功率表 / 5G 能力位，见下一节 |
 
 > rootfs 镜像本身不带内核时，先安装 `a3-kernel-boot.tar.gz`；WiFi 用户态包不包含固件，
 > 固件由内核包安装到 `/lib/firmware`。
@@ -122,8 +123,7 @@ sudo ./install.sh --init=systemd /mnt/rootfs     # Debian / fnOS
 - 安装 `/boot/Image`、`/boot/a3.dtb`、`/boot/a3-padt00.dtb`、`/boot/refind_linux.conf`
 - 安装 `/boot/config-<ver>`、`/boot/System.map-<ver>`
 - 安装 `/lib/modules/<ver>/`，并运行 `depmod -b`
-- 安装 `/lib/firmware` 下的 WMT/WiFi 固件；已有设备专属的 `WIFI_NVRAM`、`APRDEB_WIFI`、
-  `A3_WMT.conf` 不会被覆盖
+- 安装 `/lib/firmware` 下的通用 WMT/WiFi 固件；已有设备专属的 `APRDEB_WIFI` 不会被覆盖
 - 安装 `/usr/sbin/a3wcn` 与 WiFi 服务单元（systemd 或 OpenRC）
 - 安装 fnOS 的 `trim_acl_shim.ko`、`tools/a3_peek.ko`、`pinctrl/a3-pinctrl-msdc1.ko`
 
@@ -163,6 +163,75 @@ img2simg a3-rootfs-debian.img a3-rootfs-debian.simg
 > 刷写前先确认分区和回滚路径，详见 `docs/boot-flow.md`、`docs/refind.md` 与 `docs/emmc-timing.md`。
 > 没有验证过的恢复路径和 boot 分区备份，不要上真机。
 
+## 设备专属文件：自己从手机提取 `APRDEB_WIFI`
+
+CI 的 rootfs 镜像和内核包里**不包含** `APRDEB_WIFI`。它来自每台手机自己的 `nvdata` 分区，
+含本机的 WiFi MAC、国家码、发射功率表和 5G 能力位；仓库和发行版镜像都不应该带上它。
+不提供它时 WiFi 仍可能上电，但 MAC 会走默认值、5 GHz 可能不可用，所以建议在安装 rootfs 时一起放入。
+
+### 1. 从手机取出 `WIFI` 文件
+
+手机已 root（Android 下 `su` 可用）时，最直接的是读 `nvdata` 里的
+`/APCFG/APRDEB/WIFI`：
+
+```sh
+adb shell su -c 'cat /mnt/vendor/nvdata/APCFG/APRDEB/WIFI' > APRDEB_WIFI
+wc -c APRDEB_WIFI        # 应为 1026 字节
+```
+
+如果路径不对，先在手机上找：
+
+```sh
+adb shell su -c 'ls -l /mnt/vendor/nvdata/APCFG/APRDEB/'
+```
+
+也可以先把整个 `nvdata` 分区备份出来，再在电脑上从 ext4 镜像里取文件：
+
+```sh
+# 在手机上导出 nvdata 分区（旧布局是 mmcblk0p13；有 by-name 时优先用 by-name）
+adb shell su -c 'dd if=/dev/block/by-name/nvdata of=/sdcard/nvdata.img'
+adb pull /sdcard/nvdata.img
+
+# 电脑上从 ext4 镜像取出 WIFI 文件（不需要 mount）
+debugfs -R "dump /APCFG/APRDEB/WIFI APRDEB_WIFI" nvdata.img
+wc -c APRDEB_WIFI        # 应为 1026 字节
+```
+
+如果你已经有自己手机的 `nvdata.img` 备份，直接从第 2 条 `debugfs` 命令开始即可。
+
+> 不要从别人的手机、公开网盘或发行版镜像里拿 `APRDEB_WIFI`：那会把别人的 MAC 和功率表带到你的机器上。
+> `nvdata` 里还含 IMEI、RF 校准等数据，**不要提交到仓库，也不要打包进公开镜像**。
+
+### 2. 放进 rootfs
+
+可以在安装内核包之前放进内核包，让 `install.sh` 一起安装：
+
+```sh
+cp APRDEB_WIFI kernel-bundle/firmware/APRDEB_WIFI
+sudo ./kernel-bundle/install.sh --init=systemd /mnt/rootfs
+```
+
+也可以先安装内核包，再直接放进已挂载的 rootfs：
+
+```sh
+sudo install -D -m 0644 APRDEB_WIFI /mnt/rootfs/lib/firmware/APRDEB_WIFI
+```
+
+`install.sh` 不会覆盖 rootfs 里已经存在的 `/lib/firmware/APRDEB_WIFI`，所以两种顺序都可以。
+`WIFI_NVRAM`、`WIFI_CUSTOM` 是旧移植遗留，当前代码不读，不需要放。
+
+### 3. 验证
+
+启动后：
+
+```sh
+ip link show wlan0
+dmesg | grep -i nvram
+```
+
+`wlan0` 的 MAC 应与本机一致；5 GHz 扫描/关联应可用。若仍提示 NVRAM 不可用，
+确认 `/lib/firmware/APRDEB_WIFI` 是 1026 字节且属主为 root。
+
 ## 旧文档路径映射
 
 `docs/` 里的文档来自旧单仓 `edk2-mt6771`，部分路径仍按旧布局书写。在新三仓布局中：
@@ -182,4 +251,5 @@ img2simg a3-rootfs-debian.img a3-rootfs-debian.simg
 - 提交信息 `<area>: <summary>`；内核树分支在 `mt6771-kernel` 仓，命名 `padt00-v<upstream>`；
   本仓库分支用 `feat/<name>`、`fix/<name>`。
 - 工作区不是 git 仓库；工作区根目录的 `README.md` 记录整体规划与当前进度。
-- 原机分区备份与设备专属校准数据含本机独有的 MAC / IMEI，不要打进发行版镜像，也不要提交到本仓库。
+- 原机分区备份与设备专属校准数据（如 `APRDEB_WIFI`、`nvdata.img`）含本机独有的 MAC / IMEI，
+  不要打进发行版镜像，也不要提交到本仓库；按上面的教程由用户自己从本机提取并解包进 rootfs。
