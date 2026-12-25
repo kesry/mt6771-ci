@@ -8,8 +8,8 @@
 | 项 | 内容 |
 | --- | --- |
 | 内核树 | `mt6771-kernel` 的 `padt00-v6.18.58` 分支：Linux 6.18.58 上游基线 + 6.18 板级补丁 + connectivity/ccci/vpu + `a3_defconfig`（HEAD `1222865`） |
-| UEFI | `edk2` 仓库已迁入 `Platform/`、`Silicon/`、`BootShim/`、`Patches/`、`Common/` 子模块与 edk2 工具（HEAD `49bb48b`） |
-| CI | `mt6771-ci` 已迁入 `Tools/`、`docs/`、`configs/`、`fnnas/kmod/`、`tools/`；`build.yml` 与 `build-trim-acl-shim.yml` 已按三仓布局改写（HEAD `627a1a2`） |
+| UEFI | `edk2` 仓库已迁入 `Platform/`、`Silicon/`、`BootShim/`、`Patches/`、`Common/` 子模块与 edk2 工具（HEAD `1351cb9`） |
+| CI | `mt6771-ci` 已迁入 `Tools/`、`docs/`、`configs/`、`fnnas/kmod/`、`tools/`；`build.yml` 与 `build-trim-acl-shim.yml` 已按三仓布局改写（HEAD `e250d50`） |
 | 待办 | GitHub Actions 尚未实跑；首次运行后按日志修正路径/依赖 |
 
 ## CI job
@@ -30,6 +30,7 @@
   `/lib/firmware/APRDEB_WIFI`。
 - `nvdata.img`、`vendor.img` 等原机备份同样含 MAC / IMEI / RF 校准，不要提交、不要打进公开镜像。
 - 提取与安装步骤见根目录 `README.md` 的“设备专属文件：自己从手机提取 `APRDEB_WIFI`”。
+- `edk2` 仓库的提交历史已重写，`APRDEB_WIFI` / `WIFI_NVRAM` / `WIFI_CUSTOM` 不在任何提交里。
 
 ## 下一步
 
