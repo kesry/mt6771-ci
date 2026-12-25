@@ -3,6 +3,7 @@
 OPPO A3 / MT6771 移植项目的主仓库：只负责「文档 + 流程 + 自动化」，不存放内核与 edk2 源码
 （分别在 [mt6771-kernel](https://github.com/kesry/mt6771-kernel)、
 [edk2](https://github.com/kesry/edk2) 仓库）。
+内核树在 mt6771-kernel 的 `padt00-v<版本号>` 分支（当前 `padt00-v6.18.58`），该仓库只提供内核树、不提供补丁文件。
 
 设备：OPPO A3 2018（PADT00，MediaTek MT6771 / Helio P60，4×Cortex-A73 + 4×Cortex-A53，
 **64 位 SoC**，4 GB RAM + 128 GB eMMC，1080×2280 NT36672A，Micro-USB）。
