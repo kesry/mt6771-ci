@@ -1,39 +1,180 @@
 # mt6771-ci
 
-OPPO A3 / MT6771 移植项目的主仓库：只负责「文档 + 流程 + 自动化」，不存放内核与 edk2 源码
-（分别在 [mt6771-kernel](https://github.com/kesry/mt6771-kernel)、
-[edk2](https://github.com/kesry/edk2) 仓库）。
-内核树在 mt6771-kernel 的 `padt00-v<版本号>` 分支（当前 `padt00-v6.18.58`），该仓库只提供内核树、不提供补丁文件。
+OPPO A3 2018（PADT00，MediaTek MT6771 / Helio P60，4×Cortex-A73 + 4×Cortex-A53，
+64 位 SoC，4 GB RAM + 128 GB eMMC，1080×2280 NT36672A，Micro-USB）的移植主仓库：
+负责**文档、脚本、工作流和 CI/CD**，不存放内核与 EDK2 源码。
 
-设备：OPPO A3 2018（PADT00，MediaTek MT6771 / Helio P60，4×Cortex-A73 + 4×Cortex-A53，
-**64 位 SoC**，4 GB RAM + 128 GB eMMC，1080×2280 NT36672A，Micro-USB）。
+- 内核树：<https://github.com/kesry/mt6771-kernel> —— 分支 `padt00-v<版本号>`（当前 `padt00-v6.18.58`）；
+  该仓库只提供内核树，不提供补丁文件
+- UEFI：<https://github.com/kesry/edk2> —— EDK2 平台代码、BootShim、上游子模块与固件打包工具
 
-> 当前状态（2026-12-25）：仓库刚初始化，只有本说明；移植文档、脚本、工作流与 CI 待从旧单仓
-> [kesry/edk2-mt6771](https://github.com/kesry/edk2-mt6771) 迁入。整个项目的规划与工作区约定见
-> 工作区根目录的 `README.md`。
+> 当前状态（2026-12-25）：`Tools/`、`fnnas/kmod/`、`tools/`、`configs/`、`docs/` 和
+> `.github/workflows/` 已从旧单仓 [kesry/edk2-mt6771](https://github.com/kesry/edk2-mt6771) 迁入，
+> 正在按三仓布局调整 CI。旧文档里的路径映射见下方“旧文档路径映射”。
 
-## 职责
+## 目录
 
-| 范围 | 内容 |
+```
+Tools/            内核 / rootfs / WiFi 用户态 / 调试工具脚本（build-kernel.sh、
+                  build-rootfs-*.sh、mk-wifi-userspace.sh、mkdisk.js 等）
+Tools/a3-pinctrl-msdc1/   microSD 引脚复用 out-of-tree 模块
+Tools/a3wcn/               WiFi 用户态（Go，替代 wmt_loader / wmt_launcher）
+Tools/wifi-userspace/      WiFi 用户态安装器与 systemd/OpenRC 单元
+fnnas/kmod/                fnOS trim_acl_shim 内核模块
+tools/a3-peek/             物理内存查看模块
+configs/                   config-mainline-6.18.58（与实机内核一致的完整配置）
+docs/                      移植文档（从旧单仓迁入，路径映射见下）
+.github/workflows/         CI：build.yml、build-trim-acl-shim.yml
+```
+
+## CI 工作流
+
+`.github/workflows/build.yml` 把三个仓库按下面方式检出：
+
+| 仓库 | 检出位置 | 用途 |
+| --- | --- | --- |
+| `mt6771-ci` | 工作区根目录 | 本仓库的脚本、文档与工作流 |
+| `mt6771-kernel` | `kernel/` | 内核树（`padt00-v6.18.58`） |
+| `edk2` | `edk2/` | UEFI 平台代码与 edk2 工具（含子模块） |
+
+Job 与产物：
+
+| Job | 产物（artifact） | 内容 |
+| --- | --- | --- |
+| `build` | `mt6771-uefi-<run>`、`boot-uefi-<run>`、`a3-tools-<run>` | UEFI 固件、可刷 boot 镜像、调试工具 |
+| `esp` | `esp-<run>` | rEFInd ESP（`esp.img` / `esp.simg`） |
+| `wifi-userspace` | `a3-wifi-userspace-<run>` | WiFi 用户态安装包 |
+| `kernel` | `kernel-boot-<run>` | `a3-kernel-boot.tar.gz`（Image、DTB、模块、固件、`install.sh`） |
+| `rootfs` | `a3-rootfs-<flavor>-simg-<run>`、`a3-rootfs-<flavor>-img-<run>` | fnOS / Debian / Alpine rootfs 镜像 |
+| `disk` | `a3-disk-<flavor>-<run>` | 可写卡镜像（GPT + rootfs，`.img.gz`） |
+
+rootfs 的 flavor 与文件名：
+
+| flavor | rootfs 文件名 | 说明 |
+| --- | --- | --- |
+| `fnnas` | `a3-rootfs-uefi.img` / `.simg` | fnOS，systemd |
+| `debian` | `a3-rootfs-debian.img` / `.simg` | Debian，systemd |
+| `alpine` | `a3-rootfs-alpine.img` / `.simg` | Alpine，OpenRC |
+
+## 手动把需要的文件解包进 rootfs
+
+CI 已经能直接出 rootfs 镜像；如果只想在**现有 rootfs**里更新内核、模块、固件或 WiFi 用户态，
+可以按下面步骤自己解包并安装。整个过程需要 root 权限（要保留文件属主、setuid 位和 systemd 单元）。
+
+### 1. 准备文件
+
+从 GitHub Actions 的 run 页面下载：
+
+| 文件 | 来自 artifact | 用途 |
+| --- | --- | --- |
+| `a3-kernel-boot.tar.gz` | `kernel-boot-<run>` | 内核、DTB、模块、固件、`install.sh` |
+| `a3-wifi-userspace-<ver>.tar.gz` | `a3-wifi-userspace-<run>` | 可选：只更新 `a3wcn` 与 WiFi 服务 |
+| `a3-rootfs-<flavor>.img` 或 `.simg` | `a3-rootfs-<flavor>-img-<run>` / `-simg-<run>` | 要修改的 rootfs |
+| `a3-disk-<flavor>.img.gz` | `a3-disk-<flavor>-<run>` | 直接写 microSD 的卡镜像 |
+
+> rootfs 镜像本身不带内核时，先安装 `a3-kernel-boot.tar.gz`；WiFi 用户态包不包含固件，
+> 固件由内核包安装到 `/lib/firmware`。
+
+### 2. 解包 rootfs 镜像
+
+`a3-rootfs-*.img` 是**文件系统镜像**（直接 `mke2fs` 在普通文件上，没有分区表），
+`.simg` 是 Android sparse 格式。按文件类型选一种方式：
+
+```sh
+# 1) 普通 ext4 文件系统镜像：直接 loop 挂载
+sudo mkdir -p /mnt/rootfs
+sudo mount -o loop a3-rootfs-debian.img /mnt/rootfs
+
+# 2) Android sparse 镜像：先转成 raw，再挂载
+simg2img a3-rootfs-debian.simg a3-rootfs-debian.img
+sudo mount -o loop a3-rootfs-debian.img /mnt/rootfs
+
+# 3) 卡镜像（带 GPT 分区表）：挂到 loop 设备后挂分区
+sudo losetup -Pf --show a3-disk-debian.img
+# 例如输出 /dev/loop0，则：
+sudo mount /dev/loop0p1 /mnt/rootfs
+```
+
+`a3-rootfs-*.img` 没有分区表，不要用 `losetup -Pf` 去找 `p1`；直接 `mount -o loop` 即可。
+`a3-disk-*.img.gz` 需要先 `gzip -d` 再按第 3 种方式挂载。
+
+没有 root / 不方便 loop 挂载时，可以用 `debugfs` 读 ext4 镜像（只适合查看或小文件拷贝；
+修改属主和 setuid 仍建议 root 挂载）：
+
+```sh
+debugfs -R "ls -l /boot" a3-rootfs-debian.img
+debugfs -R "dump /boot/Image /tmp/Image" a3-rootfs-debian.img
+```
+
+### 3. 解包内核包并安装
+
+```sh
+tar -xzf a3-kernel-boot.tar.gz -C kernel-bundle
+cd kernel-bundle
+sudo ./install.sh --init=systemd /mnt/rootfs     # Debian / fnOS
+# sudo ./install.sh --init=openrc /mnt/rootfs    # Alpine
+# sudo ./install.sh /mnt/rootfs                  # auto 检测 init
+```
+
+`install.sh` 会：
+
+- 把已有的 `/boot/Image`、`/boot/a3.dtb` 备份为 `*.prev`（只在 `.prev` 不存在时备份）
+- 安装 `/boot/Image`、`/boot/a3.dtb`、`/boot/a3-padt00.dtb`、`/boot/refind_linux.conf`
+- 安装 `/boot/config-<ver>`、`/boot/System.map-<ver>`
+- 安装 `/lib/modules/<ver>/`，并运行 `depmod -b`
+- 安装 `/lib/firmware` 下的 WMT/WiFi 固件；已有设备专属的 `WIFI_NVRAM`、`APRDEB_WIFI`、
+  `A3_WMT.conf` 不会被覆盖
+- 安装 `/usr/sbin/a3wcn` 与 WiFi 服务单元（systemd 或 OpenRC）
+- 安装 fnOS 的 `trim_acl_shim.ko`、`tools/a3_peek.ko`、`pinctrl/a3-pinctrl-msdc1.ko`
+
+如果打算完全替换原 rootfs 的 `/boot`，先备份：
+
+```sh
+sudo mv /mnt/rootfs/boot /mnt/rootfs/boot.bak
+```
+
+### 4. 可选：单独更新 WiFi 用户态
+
+内核包已经带 `a3wcn` 和 WiFi 服务；只有想单独更新用户态时才需要这一步：
+
+```sh
+tar -xzf a3-wifi-userspace-*.tar.gz
+cd a3-wifi-userspace-*
+sudo ROOT=/mnt/rootfs ./install.sh --no-start
+```
+
+`install.sh` 支持 `--check`（只检查）、`--uninstall`（卸载）；在已启动的设备上直接
+`sudo ./install.sh` 会安装并启动 `a3-wifi.service`。
+
+### 5. 卸载并重新打包
+
+```sh
+sudo umount /mnt/rootfs
+# 如果用了 losetup：
+sudo losetup -d /dev/loop0
+
+# 如果 rootfs 需要 sparse 格式：
+img2simg a3-rootfs-debian.img a3-rootfs-debian.simg
+```
+
+`a3-rootfs-*.img` 可以直接 `dd` / `fastboot` 使用；`.simg` 适合 `fastboot`。
+卡镜像用 `gzip -9` 压缩后交给 Rufus / balenaEtcher，或 `dd` 到 microSD。
+
+> 刷写前先确认分区和回滚路径，详见 `docs/boot-flow.md`、`docs/refind.md` 与 `docs/emmc-timing.md`。
+> 没有验证过的恢复路径和 boot 分区备份，不要上真机。
+
+## 旧文档路径映射
+
+`docs/` 里的文档来自旧单仓 `edk2-mt6771`，部分路径仍按旧布局书写。在新三仓布局中：
+
+| 旧文档里的路径 | 新位置 |
 | --- | --- |
-| 移植文档 | 设备信息、分区备份说明、阶段计划、移植笔记（`docs/`） |
-| 脚本工具 | 经过验证的 boot 打包/解包、DTB 处理等脚本（`tools/`） |
-| 解包产物 | 从原机镜像提取/反编译的中间产物（`artifacts/`） |
-| 工作流 | 构建、打包、刷机、回滚的操作步骤（`workflows/`） |
-| 用户态与系统镜像 | rootfs、initramfs、系统镜像构建脚本（按实际落地内容建目录） |
-| CI/CD | GitHub Actions：内核与镜像构建、产物归档、Release |
+| `kernel/6.18/`（内核补丁、connectivity、vpu、ccci） | `mt6771-kernel` 的 `padt00-v6.18.58` 分支（补丁已合入内核树） |
+| `Platform/`、`Silicon/`、`BootShim/`、`Patches/`、`Common/` | `edk2` 仓库 |
+| `Tools/`、`fnnas/kmod/`、`tools/`、`docs/` | 本仓库 `mt6771-ci` |
+| `build.sh` | `edk2/build.sh` |
 
-## 目录规划
-
-```
-docs/            移植文档；0-progress.md 作为进度与文档索引入口
-tools/           经过验证、可复用的脚本
-artifacts/       原机镜像的解包产物与必要的二进制输入
-workflows/       可执行的操作流程（刷机、构建、回滚）
-.github/         CI 工作流
-```
-
-目录在对应内容落地时创建，每个目录带一份说明文件。
+读旧文档时按上表替换路径即可；内核树里不再有 `patches/` 目录。
 
 ## 约定
 
@@ -41,4 +182,4 @@ workflows/       可执行的操作流程（刷机、构建、回滚）
 - 提交信息 `<area>: <summary>`；内核树分支在 `mt6771-kernel` 仓，命名 `padt00-v<upstream>`；
   本仓库分支用 `feat/<name>`、`fix/<name>`。
 - 工作区不是 git 仓库；工作区根目录的 `README.md` 记录整体规划与当前进度。
-- 原机分区备份含本机独有的 MAC / IMEI，不要打进发行版镜像，也不要提交到本仓库。
+- 原机分区备份与设备专属校准数据含本机独有的 MAC / IMEI，不要打进发行版镜像，也不要提交到本仓库。
