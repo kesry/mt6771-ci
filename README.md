@@ -37,6 +37,7 @@ workflows/       可执行的操作流程（刷机、构建、回滚）
 ## 约定
 
 - 构建产物不入库；构建放 CI / 远端构建机。
-- 提交信息 `<area>: <summary>`；分支 `a3-<upstream>`（内核版本线）、`feat/<name>`、`fix/<name>`。
+- 提交信息 `<area>: <summary>`；内核树分支在 `mt6771-kernel` 仓，命名 `padt00-v<upstream>`；
+  本仓库分支用 `feat/<name>`、`fix/<name>`。
 - 工作区不是 git 仓库；工作区根目录的 `README.md` 记录整体规划与当前进度。
 - 原机分区备份含本机独有的 MAC / IMEI，不要打进发行版镜像，也不要提交到本仓库。
