@@ -77,7 +77,7 @@ CI 已经能直接出 rootfs 镜像；如果只想在**现有 rootfs**里更新�
 | `a3-wifi-userspace-<ver>.tar.gz` | `a3-wifi-userspace-<run>` | 可选：只更新 `a3wcn` 与 WiFi 服务 |
 | `a3-rootfs-<flavor>.img` 或 `.simg` | `a3-rootfs-<flavor>-img-<run>` / `-simg-<run>` | 要修改的 rootfs |
 | `a3-disk-<flavor>.img.gz` | `a3-disk-<flavor>-<run>` | 直接写 microSD 的卡镜像 |
-| `APRDEB_WIFI` | **从你自己的手机提取** | 本机 WiFi 的 MAC / 国家码 / 功率表 / 5G 能力位，见下一节 |
+| `APRDEB_WIFI` | 可选：**从你自己的手机提取** | 覆盖 CI 自带的 WiFi 校准（MAC / 国家码 / 功率表 / 5G 能力位），见下一节 |
 
 > rootfs 镜像本身不带内核时，先安装 `a3-kernel-boot.tar.gz`；WiFi 用户态包不包含固件，
 > 固件由内核包安装到 `/lib/firmware`。
@@ -129,7 +129,7 @@ sudo ./install.sh --init=systemd /mnt/rootfs     # Debian / fnOS
 - 安装 `/boot/Image`、`/boot/a3.dtb`、`/boot/a3-padt00.dtb`、`/boot/refind_linux.conf`
 - 安装 `/boot/config-<ver>`、`/boot/System.map-<ver>`
 - 安装 `/lib/modules/<ver>/`，并运行 `depmod -b`
-- 安装 `/lib/firmware` 下的通用 WMT/WiFi 固件；已有设备专属的 `APRDEB_WIFI` 不会被覆盖
+- 安装 `/lib/firmware` 下的 WiFi 固件（含原 CI 的 `APRDEB_WIFI`）；已有 `APRDEB_WIFI` 不会被覆盖
 - 安装 `/usr/sbin/a3wcn` 与 WiFi 服务单元（systemd 或 OpenRC）
 - 安装 fnOS 的 `trim_acl_shim.ko`、`tools/a3_peek.ko`、`pinctrl/a3-pinctrl-msdc1.ko`
 
@@ -169,11 +169,11 @@ img2simg a3-rootfs-debian.img a3-rootfs-debian.simg
 > 刷写前先确认分区和回滚路径，详见 `docs/boot-flow.md`、`docs/refind.md` 与 `docs/emmc-timing.md`。
 > 没有验证过的恢复路径和 boot 分区备份，不要上真机。
 
-## 设备专属文件：自己从手机提取 `APRDEB_WIFI`
+## 替换 WiFi 校准：自己从手机提取 `APRDEB_WIFI`（可选）
 
-CI 的 rootfs 镜像和内核包里**不包含** `APRDEB_WIFI`。它来自每台手机自己的 `nvdata` 分区，
-含本机的 WiFi MAC、国家码、发射功率表和 5G 能力位；仓库和发行版镜像都不应该带上它。
-不提供它时 WiFi 仍可能上电，但 MAC 会走默认值、5 GHz 可能不可用，所以建议在安装 rootfs 时一起放入。
+CI 产物沿用原 CI，已经包含 WiFi 校准文件（`APRDEB_WIFI`、`WIFI_NVRAM`、`WIFI_CUSTOM`），
+所以默认出包不需要额外操作。`APRDEB_WIFI` 来自 `nvdata` 的 `/APCFG/APRDEB/WIFI`，含 WiFi MAC、
+国家码、发射功率表和 5G 能力位；换机或想用本机 MAC 时，按下面步骤提取自己的文件并覆盖。
 
 ### 1. 从手机取出 `WIFI` 文件
 
@@ -205,8 +205,8 @@ wc -c APRDEB_WIFI        # 应为 1026 字节
 
 如果你已经有自己手机的 `nvdata.img` 备份，直接从第 2 条 `debugfs` 命令开始即可。
 
-> 不要从别人的手机、公开网盘或发行版镜像里拿 `APRDEB_WIFI`：那会把别人的 MAC 和功率表带到你的机器上。
-> `nvdata` 里还含 IMEI、RF 校准等数据，**不要提交到仓库，也不要打包进公开镜像**。
+> CI 自带的是原 CI 打包时的那份 WiFi 校准；换机或想用本机 MAC 时，用自己手机提取的文件覆盖，
+> 不要拿别人的 `APRDEB_WIFI`。`nvdata` 里还含 IMEI、RF 校准等数据，**不要提交到仓库，也不要打包进公开镜像**。
 
 ### 2. 放进 rootfs
 
@@ -257,5 +257,5 @@ dmesg | grep -i nvram
 - 提交信息 `<area>: <summary>`；内核树分支在 `mt6771-kernel` 仓，命名 `padt00-v<upstream>`；
   本仓库分支用 `feat/<name>`、`fix/<name>`。
 - 工作区不是 git 仓库；工作区根目录的 `README.md` 记录整体规划与当前进度。
-- 原机分区备份与设备专属校准数据（如 `APRDEB_WIFI`、`nvdata.img`）含本机独有的 MAC / IMEI，
-  不要打进发行版镜像，也不要提交到本仓库；按上面的教程由用户自己从本机提取并解包进 rootfs。
+- 含 IMEI 的原机分区备份（如 `nvdata.img`、`vendor.img`）不要打进发行版镜像，也不要提交到本仓库；
+  WiFi 校准文件（`APRDEB_WIFI`、`WIFI_NVRAM`、`WIFI_CUSTOM`）按原 CI 随包保留。

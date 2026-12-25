@@ -10,12 +10,12 @@
 | `Tools/`、`fnnas/kmod/`、`tools/`、`docs/` | `mt6771-ci` 仓库（本仓库） |
 | `build.sh` | `edk2/build.sh` |
 
-## 设备专属文件
+## WiFi 校准文件
 
-`APRDEB_WIFI`（本机 WiFi 的 MAC、国家码、发射功率表、5G 能力位）以及 `nvdata.img` 等原机备份
-含本机独有的 MAC / IMEI，**不在仓库里、也不在 CI 产物里**。用户需要从自己的手机提取
-`APRDEB_WIFI` 后放进 rootfs 的 `/lib/firmware/`，步骤见根目录 `README.md` 的
-“设备专属文件：自己从手机提取 `APRDEB_WIFI`”一节。
+`APRDEB_WIFI`、`WIFI_NVRAM`、`WIFI_CUSTOM` 为保持与原 CI 出包一致，保留在 `edk2` 仓库并打进
+CI 的 kernel bundle 与 rootfs 镜像。`nvdata.img` 等含 IMEI 的原机分区备份不在仓库、也不在
+CI 产物里。换机或想用本机 MAC 时，按根目录 `README.md` 的“替换 WiFi 校准”一节提取自己的
+`APRDEB_WIFI` 并覆盖 rootfs 的 `/lib/firmware/APRDEB_WIFI`。
 
 ## 文档索引
 

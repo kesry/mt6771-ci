@@ -501,6 +501,10 @@ jobs:
   esp:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    # No dependency on the *kernel* job: the ESP carries the *released* kernel as
+    # its rollback entry, not the one this run builds, so those two still run in
+    # parallel.
+    #
     # It needs `build` for three tiny files from
     # Silicon/MediaTek/MediaTekPkg/Applications: A3Reboot.efi, A3Shutdown.efi and
     # A3EmmcInfo.efi. The first two are rEFInd menu entries - the volume keys
@@ -511,8 +515,7 @@ jobs:
     # execute), so the *only* copies are in that job's build tree. The alternative,
     # re-running ./build.sh (stuart setup + BaseTools + clang cross toolchain) in
     # this job just to produce three tiny applications, costs more than it saves.
-    # It also needs `kernel` for the boot bundle that goes into the ESP.
-    needs: [build, kernel]
+    needs: build
     env:
       # Embed the kernel unless the repository variable ESP_EMBED_KERNEL is 0.
       # A repository variable is used instead of a dispatch input because inputs
@@ -606,17 +609,20 @@ jobs:
             || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
 
 
-      # The ESP carries the kernel bundle built by the kernel job in this run.
-      - name: Download the kernel bundle from the kernel job
-        uses: actions/download-artifact@v4
-        with:
-          name: kernel-boot-${{ github.run_number }}
-          path: kernel-bundle
-
-      - name: Unpack the kernel bundle
+      # The ESP always carries the released kernel as a rollback, not the kernel
+      # this run just built: the freshly built one is what gets installed into the
+      # rootfs /boot and booted by entry A, so the ESP copy must stay known-good.
+      - name: Fetch the released kernel for the ESP
         id: a3k
         run: |
           set -e
+          URL="https://github.com/kesry/edk2-mt6771/releases/download/kernel/a3-kernel-boot.tar.gz"
+          mkdir -p kernel-bundle
+          if ! curl -fL --retry 3 --retry-all-errors -o kernel-bundle/a3-kernel-boot.tar.gz "$URL"; then
+            echo "::error::cannot fetch $URL - publish the kernel release first" >&2
+            exit 1
+          fi
+          echo "   using the released kernel"
           tar xzf kernel-bundle/a3-kernel-boot.tar.gz -C kernel-bundle
           ls -lh kernel-bundle/boot/Image kernel-bundle/boot/a3.dtb
           echo "sha=$(sha256sum kernel-bundle/boot/Image | cut -c1-16)" >> "$GITHUB_OUTPUT"

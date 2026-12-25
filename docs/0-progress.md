@@ -1,7 +1,7 @@
 # 0 · 移植进度总览
 
-> 本文件是 `docs/` 的进度入口，记录当前三仓状态与下一步。设备专属文件（MAC/IMEI 等）
-> 不在仓库里，提取方法见根目录 `README.md`。
+> 本文件是 `docs/` 的进度入口，记录当前三仓状态与下一步。含 IMEI 的原机分区备份不在仓库里；
+> WiFi 校准文件按原 CI 保留，替换方法见根目录 `README.md`。
 
 ## 当前状态（2026-12-25）
 
@@ -25,12 +25,12 @@
 
 ## 设备专属文件
 
-- `APRDEB_WIFI`（1026 B）来自本机 `nvdata` 的 `/APCFG/APRDEB/WIFI`，含 WiFi MAC、国家码、
-  发射功率表、5G 能力位。**不在仓库、不在 CI 产物里**；用户自己提取后放进 rootfs 的
-  `/lib/firmware/APRDEB_WIFI`。
-- `nvdata.img`、`vendor.img` 等原机备份同样含 MAC / IMEI / RF 校准，不要提交、不要打进公开镜像。
-- 提取与安装步骤见根目录 `README.md` 的“设备专属文件：自己从手机提取 `APRDEB_WIFI`”。
-- `edk2` 仓库的提交历史已重写，`APRDEB_WIFI` / `WIFI_NVRAM` / `WIFI_CUSTOM` 不在任何提交里。
+- `APRDEB_WIFI`（1026 B）来自 `nvdata` 的 `/APCFG/APRDEB/WIFI`，含 WiFi MAC、国家码、
+  发射功率表、5G 能力位。为保持与旧 CI 出包一致，它和 `WIFI_NVRAM`、`WIFI_CUSTOM` 一起随
+  `edk2` 仓库保留，CI 照旧打进 kernel bundle 与 rootfs 镜像。
+- `nvdata.img`、`vendor.img` 等原机分区备份含 IMEI / RF 校准，不要提交、不要打进公开镜像。
+- 换机或想用本机 MAC 时，按根目录 `README.md` 的“替换 WiFi 校准”教程提取自己的
+  `APRDEB_WIFI` 并覆盖 rootfs 的 `/lib/firmware/APRDEB_WIFI`。
 
 ## 下一步
 
