@@ -35,6 +35,9 @@ EDK2_ROOT=${EDK2_ROOT:-$PWD/edk2}
 OUT=${OUT:-$PWD/out-kernel}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
+# Setting LOCALVERSION (even empty) stops scripts/setlocalversion from appending
+# '+' for a git checkout when CONFIG_LOCALVERSION_AUTO is off.
+export LOCALVERSION=${LOCALVERSION-""}
 KCC=${KCC:-${CROSS_COMPILE}gcc}
 # CI asks for "ccache aarch64-linux-gnu-gcc"; when ccache is not installed the
 # Kconfig stage fails with "C compiler not found", so degrade gracefully.

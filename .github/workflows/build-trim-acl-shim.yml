@@ -55,6 +55,7 @@ jobs:
       - name: Prepare kernel headers
         env:
           KVER: 6.18.58
+          LOCALVERSION: ""
         run: |
           set -euo pipefail
           SRC="$PWD/kernel"
@@ -76,6 +77,8 @@ jobs:
           make -C "$SRC" ARCH=arm64 CROSS_COMPILE="$CROSS" -j"$(nproc)" modules_prepare scripts
 
       - name: Build trim_acl_shim.ko and package zip
+        env:
+          LOCALVERSION: ""
         run: |
           set -euo pipefail
           SRC="$PWD/kernel"
