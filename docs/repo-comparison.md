@@ -1,92 +1,71 @@
 # 与旧单仓 edk2-mt6771 的差异清单
 
 对照目录：`/workspace/test/edk2-mt6771`（远端 `https://github.com/kesry/edk2-mt6771`，HEAD `321ba2c`）。
-新项目位于 `/workspace/oppoa3` 下的三个仓库：`mt6771-ci`、`mt6771-kernel`（`padt00-v6.18.58`）、`edk2`。
+新项目位于 `/workspace/oppoa3` 下的三个仓库：`mt6771-ci`、`mt6771-kernel`（`padt00-v6.18.58` 等分支）、`edk2`。
 
-最后核对：**2026-12-25**。
+最后核对：**2026-12-25**（第二轮差异处理完成）。
 
-## 1. 文件层面盘点（按旧仓库 `git ls-files`）
+## 1. 文件层面盘点（按旧仓库 `git ls-files`，共 2195 个条目）
 
-旧仓库共 **2195** 个 tracked 条目。逐项比对后：
+逐条比对后，旧仓库**所有有效代码、工具、配置与文档内容都已进入新项目**，只剩 1 个文件按安全规则有意不迁入：
 
-- **2163 项已在新项目中有对应内容**：直接同路径保留、放入对应子仓，或按内核树规则合入 `mt6771-kernel`
-  （例如 `kernel/6.18/connectivity/` → `drivers/misc/mediatek-connectivity/`，`kernel/6.18/vpu/` →
-  `drivers/misc/mediatek-a3codec/`，`kernel/6.18/ccci*` → `drivers/misc/mediatek-ccci*`，
-  `kernel/6.18/pinctrl/a3-pinctrl-msdc1/` → `mt6771-ci/Tools/a3-pinctrl-msdc1/`，
-  `config-mainline-6.18.58` → `mt6771-ci/configs/`，视频解码测试头文件 → `mt6771-ci/Tools/a3-vcodec-32/include/`）。
-- **其余 32 项未原样保留**，原因如下：
-
-| 旧路径 | 数量 | 状态 / 原因 |
+| 旧路径 | 数量 | 新项目去向 / 原因 |
 | --- | --- | --- |
-| `kernel/6.18/patches/*.patch`、`kernel/6.18/config.fragment` | 9 | **按规则有意不存补丁文件**：`0001`–`0008` 与 `config.fragment` 已直接合入 `mt6771-kernel` 的 `padt00-v6.18.58` 分支 |
-| `kernel/6.12.115/`（README、config.fragment、0001–0008 补丁） | 10 | **尚未迁入**：旧 6.12 参考内核。若需要，应按 `mt6771-kernel` 规则另建 `padt00-v6.12.115` 完整内核树分支，而不是把补丁文件放进仓库 |
-| `docs/ci/*.log`（旧 CI 构建日志） | 11 | 历史日志（约 10 MB）未迁入，`docs/ci/README.md` 已迁入；需要时查旧仓库 |
-| `README.en.md` | 1 | 旧英文 README 未迁入；里面还有 GRUB/安装器等过期段落，新英文说明在各仓库 README |
-| `docs/security.md` | 1 | **有意不迁入**：含凭据保存说明；按项目规则凭据相关说明只写在工作区 README，不进仓库文档 |
+| `kernel/6.18/patches/*.patch`、`kernel/6.18/config.fragment` | 9 | 按规则**不存补丁文件**，已直接合入 `mt6771-kernel` 的 `padt00-v6.18.58` 分支提交 |
+| `kernel/6.12.115/`（8 个补丁 + config.fragment + README） | 10 | 已整理成 `mt6771-kernel` 的完整内核树分支 **`padt00-v6.12.115`**（纯上游 6.12.115 基线 + 8 个补丁各一提交 + 合并 `config.fragment`），不含补丁文件；该分支 README 说明已写入 `mt6771-kernel` 的 `main` README |
+| `docs/ci/*.log`（11 份旧 CI 构建日志） | 11 | **已迁入** `mt6771-ci/docs/ci/`（已扫描确认不含凭据或私钥） |
+| `README.en.md` | 1 | 已按当前三仓布局新写英文说明 **`mt6771-ci/README.en.md`**（旧英文 README 有 GRUB/安装器等过期段落，未照搬） |
+| `docs/security.md` | 1 | **有意不迁入**：凭据保存说明按项目规则只能写在工作区 `README.md`，不写进仓库文件 |
+| 其余 2163 项（平台包、驱动、子模块 gitlink、BootShim、Patches、Tools、vendored 内核子树、configs、fnnas/kmod、tools/a3-peek、markdown 文档等） | 2163 | 均已迁入对应仓库或合入内核树；`Tools/a3wcn/prebuilt/a3wcn` 也已强制入库作无 Go 环境的回退 |
 
-> `Tools/a3wcn/prebuilt/a3wcn` 起初被 `Tools/a3wcn/.gitignore` 忽略而未提交，现已强制加入
-> `mt6771-ci`（与旧仓库一致），保证没有 Go 环境的机器跑 `Tools/mk-wifi-userspace.sh` 时有预编译回退。
+## 2. CI 工作流对比与状态
 
-## 2. CI 工作流对比
+| 工作流 / Job | 现状 |
+| --- | --- |
+| `build.yml` — `build` | 在 `edk2/` 构建 UEFI 与调试工具，CI 已通过 |
+| `build.yml` — `esp` | 与原 CI 一致：`needs: build`，下载旧仓库 `kernel` release 作为回滚内核（用户明确保留此项） |
+| `build.yml` — `wifi-userspace` | 构建 `a3wcn` 用户态包，CI 已通过 |
+| `build.yml` — `kernel` | 从 `mt6771-kernel` 分支直接构建完整内核树（不下载补丁、不打补丁），CI 已通过；`KVER` 由 `kernel/Makefile` 自动读取 |
+| `build.yml` — `rootfs` | fnnas / debian / alpine 矩阵；直接安装内核、模块和 `/lib/firmware` 到 rootfs（不调用 `install.sh`），打包前断言固件存在 |
+| `build.yml` — `disk` | 三个 GPT 卡镜像，CI 已通过 |
+| `build-trim-acl-shim.yml` | 已修复 `work/` 目录与 `LOCALVERSION` 版本名问题并刷新快照配置，实跑通过（run `51799027968`），vermagic 为 `6.18.58 SMP preempt mod_unload aarch64` |
 
-| 项 | 旧仓库 `edk2-mt6771` | 当前三仓 `mt6771-ci` | 备注 |
-| --- | --- | --- | --- |
-| 工作流文件 | `build.yml`、`build-trim-acl-shim.yml` | 同名两个文件已迁移 | `build.yml` 六个 job：`build`、`esp`、`wifi-userspace`、`kernel`、`rootfs`、`disk` |
-| `build`（UEFI） | 单仓根目录 `./build.sh` | 检出 `edk2/` 后执行 `./build.sh` | CI 已通过 |
-| `esp` | `needs: build`，下载旧仓库 `kernel` release 作为回滚内核 | **与原 CI 一致**：`needs: build`，下载 `kesry/edk2-mt6771` release `kernel` | ESP 脚本用 `edk2/Tools/` |
-| `kernel` | 下载 `linux-6.18.58.tar.xz` 再打 `kernel/6.18/patches` | 直接检出 `mt6771-kernel` 分支 `padt00-v<版本>` 编译 | 不再打补丁 |
-| `rootfs` | fnnas / debian / alpine 矩阵 | 同矩阵；Debian/Alpine 直接安装内核和固件到 rootfs | `/lib/firmware` 打包前有断言检查 |
-| `disk` | 三个 GPT 卡镜像 | 同原 CI | CI 已通过 |
-| `build-trim-acl-shim.yml` | 解包上游 tarball + 快照配置 | 检出内核分支 + 更新后的快照配置 | 已跑通（run `51799027968`），vermagic 为 `6.18.58 SMP preempt mod_unload aarch64` |
-| 触发方式 | 本仓 push / PR / dispatch | 本仓 push / PR / dispatch；dispatch 支持 `kernel_ref` / `edk2_ref` | 子仓 push 不会自动触发主仓 CI（见第 3 节） |
+触发与分支选择：
 
-## 3. 与旧项目相比仍然存在的功能差异 / 缺口
+- `build.yml` 触发方式：`mt6771-ci` 的 `main` push / PR、手动 `workflow_dispatch`、以及**每天定时调度**
+  （`schedule`：`23 17 * * *` UTC，即北京时间每天 01:23）。
+- 定时调度与手动 dispatch（填默认分支）会自动拉取 `mt6771-kernel` / `edk2` 的对应最新提交。
+- 手动 dispatch 可填 `kernel_ref`（如 `padt00-v6.18.58` 或 `padt00-v6.12.115`）与 `edk2_ref`。
+- 没有用 `repository_dispatch` 做即时跨仓触发：那需要在其它仓库保存有跨仓权限的 PAT secret，
+  与项目“不在仓库配置额外凭据”的约定冲突。
 
-1. **内核回滚 release 还在旧仓库**
-   - `esp` job 仍从 `https://github.com/kesry/edk2-mt6771/releases/download/kernel/a3-kernel-boot.tar.gz`
-     拉取回滚内核（为了和原 CI 出包一致）。
-   - `mt6771-ci` 自己还没有把 `a3-kernel-boot.tar.gz` 发布为 GitHub Release 的流程。如果旧仓库的 `kernel`
-     release 被删除，ESP 构建会失败；ESP 里的回滚内核也不会随新内核树更新。
-   - 后续可选：在 `mt6771-ci` 增加发布 `kernel` release 的流程，验证后再切换 ESP 下载地址。
+## 3. 有意保留的差异（非缺陷）
 
-2. **子仓推送不会自动触发主仓 CI**
-   - 往 `mt6771-kernel` 或 `edk2` 推送不会自动触发 `mt6771-ci` 的 `build.yml`，需要在 `mt6771-ci` 手动
-     `workflow_dispatch`（可填 `kernel_ref` / `edk2_ref`）或推一次 `mt6771-ci` 提交。
-   - 尚未配置跨仓 `repository_dispatch` 或 GitHub App 触发（避免在仓库配置额外 token）。
+1. **ESP 回滚内核仍取自旧仓库 `kernel` release**
+   - 按用户要求保留与原 CI 完全一致的行为；`mt6771-ci` 不自建该 release。
 
-3. **`kernel/6.12.115` 未迁入**
-   - 它是 6.18 之前的参考分支。按 `mt6771-kernel` 只放完整内核树的规则，未把它的补丁目录塞进任何仓库。
-   - 需要复现 6.12 参考内核时，应下载 Linux 6.12.115 上游源码建 `padt00-v6.12.115` 分支并合入那 8 个补丁与
-     `config.fragment`。
+2. **旧提交历史不在新仓库主线分支中**
+   - 三个新仓库按职责重新组织提交；`padt00-v6.18.58`（12 个提交）与 `padt00-v6.12.115`（10 个提交）
+     都是“纯上游基线 + 各补丁/模块独立提交”。
+   - 旧仓库 `kesry/edk2-mt6771` 保持不动，完整历史与逐次调试记录继续保留在原仓库（本地 `/workspace/test/edk2-mt6771` 也在）。
+     不把旧单仓整树历史塞进 `mt6771-ci`，以遵守“mt6771-ci 不存放内核与 edk2 源码”的分仓规则。
 
-4. **旧提交历史未保留**
-   - 三个新仓库都是重新初始化/新建分支后按职责提交的，不包含旧仓库从 2026-11 至今的逐次调试 commit 历史。
-   - `padt00-v6.18.58` 保留了“上游纯基线 + 按补丁/模块分组”的 12 个提交，便于对照旧补丁。
+3. **部分旧专题文档正文仍含旧路径写法**
+   - 已从单仓迁入的 `docs/*.md` 正文里仍可能写 `kernel/6.18/patches/...`、`Platform/...`、`github.com/kesry/edk2-mt6771`。
+   - `README.md` 与 `docs/README.md` 已给出路径映射表，`docs/build.md` 已按三仓重写；专题文档保留原叙述以便查历史，阅读时按映射表换算路径。
+   - 另：`Tools/fetch-vendor-wireless.sh` 默认仓库地址已从 gh-proxy 前缀改回 `https://github.com/...` 直连。
 
-5. **`Tools/` 中少数脚本的路径和本机假设**
-   - 已适配三仓路径的：`Tools/build-kernel.sh`、`Tools/patch-bundle-dtb.sh`、`Tools/mk-wifi-userspace.sh`、
-     `Tools/rootfs-lib.sh`、`Tools/check-rootfs-img.sh`、`Tools/ref_diff.sh`、`Tools/gen-clk-mt6771.js`、
-     `Tools/vendor-shim-test.sh`。
-   - `Tools/vendor-shim-test.sh` 原先还硬编码了旧开发容器的 `/workspace/toolchain/env.sh`，已改为存在才加载，
-     默认内核树改为 `./kernel`（也可用 `KSRC` 指定）。
-   - 其余历史脚本（如 `Tools/fetch-vendor-wireless.sh`）属于旧 6.12 vendor 方案，6.18 不调用，保留作参考。
+## 4. 三仓路径速查
 
-6. **旧文档正文仍含旧路径与旧仓库链接**
-   - `docs/*.md` 从旧仓库原样迁入，正文里仍有 `kernel/6.18/patches/...`、`Platform/...`、`/workspace/test/...`、
-     `github.com/kesry/edk2-mt6771` 等旧写法。
-   - `docs/build.md`、根目录 `README.md`、`docs/README.md` 已按三仓布局重写/补充映射；其余专题文档尚未逐篇改写。
-   - 三仓路径对照：
-
-   | 旧文档写法 | 三仓位置 |
-   | --- | --- |
-   | `kernel/6.18/`、`work/linux-6.18.58/` | `mt6771-kernel` 的 `padt00-v6.18.58` 分支（CI 检出为 `kernel/`） |
-   | `kernel/6.18/connectivity` | `kernel/drivers/misc/mediatek-connectivity` |
-   | `kernel/6.18/vpu` | `kernel/drivers/misc/mediatek-a3codec` |
-   | `Platform/`、`Silicon/`、`BootShim/`、`Patches/`、`Common/` | `edk2` 仓库（CI 检出为 `edk2/`） |
-   | `Tools/`、`fnnas/kmod/`、`tools/`、`docs/` | `mt6771-ci` 仓库根目录 |
-   | `Platform/OPPO/A3Pkg/Firmware`（内核打包引用） | `edk2/Platform/OPPO/A3Pkg/Firmware` |
-
-7. **镜像/Release 发布策略**
-   - CI 目前上传 GitHub Actions artifacts（有保留期），没有像部分旧流程那样打 GitHub Release。
-   - rootfs 的 fnOS 构建会运行外部仓库 `kesry/mainline-linux-mt6771` 的脚本并下载其 release 的 `trimfs.tgz`，
-     这一点与原 CI 相同。
+| 旧文档写法 | 三仓位置 |
+| --- | --- |
+| `kernel/6.18/`、`work/linux-6.18.58/` | `mt6771-kernel` 的 `padt00-v6.18.58` 分支（CI 检出为 `kernel/`） |
+| `kernel/6.12.115/` | `mt6771-kernel` 的 `padt00-v6.12.115` 分支（完整内核树） |
+| `kernel/6.18/connectivity` | `kernel/drivers/misc/mediatek-connectivity` |
+| `kernel/6.18/vpu` | `kernel/drivers/misc/mediatek-a3codec` |
+| `kernel/6.18/ccci*` | `kernel/drivers/misc/mediatek-ccci*` |
+| `kernel/6.18/pinctrl/a3-pinctrl-msdc1` | `mt6771-ci/Tools/a3-pinctrl-msdc1` |
+| `kernel/6.18/config-mainline-6.18.58` | `mt6771-ci/configs/config-mainline-6.18.58` |
+| `Platform/`、`Silicon/`、`BootShim/`、`Patches/`、`Common/`、`build.sh` | `edk2` 仓库（CI 检出为 `edk2/`） |
+| `Tools/`、`fnnas/kmod/`、`tools/`、`docs/` | `mt6771-ci` 仓库根目录 |
+| 旧仓库的 `Tools/mkesp.sh`、`mkbootimg-a3.py` 等固件工具 | `edk2/Tools/` |

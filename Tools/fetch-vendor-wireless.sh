@@ -25,12 +25,12 @@ SRC=${1:?kernel source directory}
 #          ships as wlan_drv_gen3.ko.
 WIFI_SOURCE=${WIFI_SOURCE:-gen3}
 if [ "$WIFI_SOURCE" = "gen3" ]; then
-  REPO=${WIFI_REPO:-https://gh-proxy.com/https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771.git}
+  REPO=${WIFI_REPO:-https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771.git}
   BRANCH=${WIFI_BRANCH:-android11}
   COMMIT=${WIFI_COMMIT:-}
   WLAN_DIR=wlan_drv_gen3
 else
-  REPO=${WIFI_REPO:-https://gh-proxy.com/https://github.com/huawei-mediatek-devs/android_kernel_huawei_kobe2.git}
+  REPO=${WIFI_REPO:-https://github.com/huawei-mediatek-devs/android_kernel_huawei_kobe2.git}
   BRANCH=${WIFI_BRANCH:-lineage-18.1}
   COMMIT=${WIFI_COMMIT:-05edffbaf5085d6ffe6e6ba0afdf3f12ff3ae036}
   WLAN_DIR=wlan_drv_gen4m
@@ -39,7 +39,7 @@ if [ "$WIFI_SOURCE" = "mt6771" ]; then
   # Primary source: the MT6771 tree. Whole connectivity, include and btif come from
   # there; wlan_drv_gen4m is overlaid from the donor tree afterwards because that is
   # the generation already proven to compile and probe on 6.12.
-  REPO=${WIFI_REPO:-https://gh-proxy.com/https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771.git}
+  REPO=${WIFI_REPO:-https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771.git}
   BRANCH=${WIFI_BRANCH:-android11}
   COMMIT=${WIFI_COMMIT:-}
   WLAN_DIR=wlan_drv_gen4m
@@ -92,7 +92,7 @@ done
 # proven to compile and probe on 6.12.
 if [ "${WIFI_SOURCE}" != "mt6771" ] && [ "${WIFI_WMT_FROM_GEN3:-1}" = "1" ] && [ -d "${DST}/connectivity/wmt_drv" ]; then
   WMT_GEN3_WORK="${WORK}-gen3-wmt"
-  WMT_GEN3_REPO="${WIFI_GEN3_REPO:-https://gh-proxy.com/https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771.git}"
+  WMT_GEN3_REPO="${WIFI_GEN3_REPO:-https://github.com/Winkmoon/android_kernel_xinran_oppo_mt6771.git}"
   WMT_GEN3_BRANCH="${WIFI_GEN3_BRANCH:-android11}"
   if [ ! -d "$WMT_GEN3_WORK/.git" ]; then
     rm -rf "$WMT_GEN3_WORK"
@@ -140,7 +140,7 @@ if [ "$WIFI_SOURCE" = "mt6771" ]; then
   if [ ! -d "$GEN4M_WORK/.git" ]; then
     rm -rf "$GEN4M_WORK"
     git clone --depth 1 --filter=blob:none --sparse --branch lineage-18.1 \
-      "${WIFI_GEN4M_REPO:-https://gh-proxy.com/https://github.com/huawei-mediatek-devs/android_kernel_huawei_kobe2.git}" \
+      "${WIFI_GEN4M_REPO:-https://github.com/huawei-mediatek-devs/android_kernel_huawei_kobe2.git}" \
       "$GEN4M_WORK" >/dev/null 2>&1
     git -C "$GEN4M_WORK" sparse-checkout set \
       "${VENDOR_REL}/connectivity/wlan_drv_gen4m" \

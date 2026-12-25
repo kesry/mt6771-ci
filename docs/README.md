@@ -6,9 +6,11 @@
 | 旧文档路径 | 新位置 |
 | --- | --- |
 | `kernel/6.18/`（板级补丁、connectivity、vpu、ccci） | `mt6771-kernel` 的 `padt00-v6.18.58` 分支（补丁已合入内核树） |
+| `kernel/6.12.115/`（旧 6.12 板级补丁与配置） | `mt6771-kernel` 的 `padt00-v6.12.115` 分支（完整内核树） |
 | `Platform/`、`Silicon/`、`BootShim/`、`Patches/`、`Common/` | `edk2` 仓库 |
 | `Tools/`、`fnnas/kmod/`、`tools/`、`docs/` | `mt6771-ci` 仓库（本仓库） |
 | `build.sh` | `edk2/build.sh` |
+| `github.com/kesry/edk2-mt6771`（旧仓代码/文档链接） | 按上表对应到 `mt6771-kernel` / `edk2` / `mt6771-ci`；仅回滚内核 release 链接仍指旧仓（有意保留） |
 
 ## WiFi 校准文件
 

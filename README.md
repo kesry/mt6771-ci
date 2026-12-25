@@ -1,5 +1,7 @@
 # mt6771-ci
 
+**中文** | [English](README.en.md)
+
 OPPO A3 2018（PADT00，MediaTek MT6771 / Helio P60，4×Cortex-A73 + 4×Cortex-A53，
 64 位 SoC，4 GB RAM + 128 GB eMMC，1080×2280 NT36672A，Micro-USB）的移植主仓库：
 负责**文档、脚本、工作流和 CI/CD**，不存放内核与 EDK2 源码。
@@ -51,9 +53,10 @@ Job 与产物：
 | `rootfs` | `a3-rootfs-{uefi,debian,alpine}-simg-<run>`、`a3-rootfs-{uefi,debian,alpine}-img-<run>` | fnOS / Debian / Alpine rootfs 镜像 |
 | `disk` | `a3-disk-<flavor>-<run>` | 可写卡镜像（GPT + rootfs，`.img.gz`） |
 
-`build.yml` 在 mt6771-ci 的 `main` 推送或手动 `workflow_dispatch` 时运行（手动 dispatch 可指定
-`kernel_ref`、`edk2_ref`，默认 `padt00-v6.18.58` 和 `main`）；mt6771-kernel / edk2 仓库单独更新不会自动
-触发它，需要在本仓库手动 dispatch（或推一个提交触发）。
+`build.yml` 在 mt6771-ci 的 `main` 推送、每天定时调度（UTC `23 17 * * *`，即北京时间 01:23）或手动
+`workflow_dispatch` 时运行。手动 dispatch 可指定 `kernel_ref`（默认 `padt00-v6.18.58`，也可填
+`padt00-v6.12.115`）和 `edk2_ref`（默认 `main`）。mt6771-kernel / edk2 仓库单独 push 不会即时触发它，
+但会在每天定时调度时被拉取构建，也可随时手动 dispatch 立即构建。
 
 另一个工作流 `build-trim-acl-shim.yml` 单独编译 `fnnas/kmod/trim_acl_shim.c` 并上传 `trim-acl-shim` zip
 artifact，与 `build.yml` 相互独立。

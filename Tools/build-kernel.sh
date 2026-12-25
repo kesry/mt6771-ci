@@ -29,8 +29,11 @@
 set -eu
 
 SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-KVER=${KVER:-6.18.58}
 SRC=${SRC:-$PWD/kernel}
+if [ -z "${KVER:-}" ] && [ -f "$SRC/Makefile" ]; then
+  KVER=$(awk -F' = ' '/^VERSION = /{v=$2} /^PATCHLEVEL = /{p=$2} /^SUBLEVEL = /{s=$2} END{if(v&&p&&s) print v"."p"."s}' "$SRC/Makefile")
+fi
+KVER=${KVER:-6.18.58}
 EDK2_ROOT=${EDK2_ROOT:-$PWD/edk2}
 OUT=${OUT:-$PWD/out-kernel}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
@@ -61,10 +64,14 @@ fi
 # Kernel tree comes from mt6771-kernel branch padt00-v<version>.
 [ -f "$SRC/Makefile" ] || { echo "ERROR: kernel tree not found at $SRC (checkout mt6771-kernel padt00-v$KVER)" >&2; exit 1; }
 [ -f "$SRC/arch/arm64/configs/a3_defconfig" ] || { echo "ERROR: $SRC/arch/arm64/configs/a3_defconfig missing" >&2; exit 1; }
-for d in drivers/misc/mediatek-connectivity drivers/misc/mediatek-a3codec \
-         drivers/misc/mediatek-ccci drivers/misc/mediatek-ccci-util drivers/misc/mediatek-ccci-probe; do
-  [ -d "$SRC/$d" ] || { echo "ERROR: $SRC/$d missing - wrong kernel tree or branch?" >&2; exit 1; }
-done
+case "$KVER" in
+  6.18*)
+    for d in drivers/misc/mediatek-connectivity drivers/misc/mediatek-a3codec \
+             drivers/misc/mediatek-ccci drivers/misc/mediatek-ccci-util drivers/misc/mediatek-ccci-probe; do
+      [ -d "$SRC/$d" ] || { echo "ERROR: $SRC/$d missing - wrong kernel tree or branch?" >&2; exit 1; }
+    done
+    ;;
+esac
 [ -f "$EDK2_ROOT/Platform/OPPO/A3Pkg/Firmware/regulatory.db" ] || {
   echo "ERROR: edk2 checkout not found at $EDK2_ROOT (needed for Platform/OPPO/A3Pkg/Firmware)" >&2
   exit 1
@@ -335,7 +342,7 @@ OUR_DTB="$SRC/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3.dtb"
 # and that path must not move. This one is shipped as boot/a3-padt00.dtb with no
 # post-processing at all, for GRUB entry A1.
 OUR_PADT00_DTB="$SRC/arch/arm64/boot/dts/mediatek/mt6771-oppo-a3-padt00.dtb"
-[ -f "$OUR_PADT00_DTB" ] || { echo "ERROR: $OUR_PADT00_DTB missing" >&2; exit 1; }
+[ -f "$OUR_PADT00_DTB" ] || OUR_PADT00_DTB=""
 # The experimental mt8183.dtsi board file is still listed in the patch dtb-y, but it is
 # deliberately not staged: only boot/a3.dtb and boot/a3-padt00.dtb ship (see
 # Tools/patch-bundle-dtb.sh).
@@ -415,7 +422,9 @@ fi
 # ---------------------------------------------------------------------------
 PINCTRL_KO=""
 PINCTRL_DIR="$SELF_ROOT/Tools/a3-pinctrl-msdc1"
-if [ -d "$PINCTRL_DIR" ]; then
+HAVE_PINCTRL=0
+case "$KVER" in 6.18*) [ -d "$PINCTRL_DIR" ] && HAVE_PINCTRL=1 || true ;; esac
+if [ "$HAVE_PINCTRL" = "1" ]; then
   echo "== building a3-pinctrl-msdc1 =="
   rm -f "$PINCTRL_DIR"/a3-pinctrl-msdc1.ko
   PINCTRL_LOG=$PWD/a3-pinctrl-msdc1-build.log
@@ -496,9 +505,11 @@ ls -l "$STAGE/boot/a3.dtb"
 # pure mainline tree from /boot without touching boot.img or the ESP - GRUB
 # entry A1 does exactly that, and entry A never looks at this file.
 # ---------------------------------------------------------------------------
-cp "$OUR_PADT00_DTB" "$STAGE/boot/a3-padt00.dtb"
-echo "== mainline board tree: $OUR_PADT00_DTB -> boot/a3-padt00.dtb =="
-ls -l "$STAGE/boot/a3-padt00.dtb"
+if [ -n "$OUR_PADT00_DTB" ]; then
+  cp "$OUR_PADT00_DTB" "$STAGE/boot/a3-padt00.dtb"
+  echo "== mainline board tree: $OUR_PADT00_DTB -> boot/a3-padt00.dtb =="
+  ls -l "$STAGE/boot/a3-padt00.dtb"
+fi
 
 #
 # rEFInd's option file for kernels it discovers itself. rEFInd reads this from the

@@ -28,6 +28,10 @@ on:
         description: "edk2 branch/tag to build"
         type: string
         default: "main"
+  # Nightly build picks up commits pushed directly to mt6771-kernel or edk2
+  # without needing a cross-repository token. Manual dispatch can override refs.
+  schedule:
+    - cron: '23 17 * * *'
 
 permissions:
   contents: read
@@ -811,6 +815,13 @@ jobs:
         id: krev
         run: echo "sha=$(git -C kernel rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Kernel version from Makefile
+        id: kver
+        run: |
+          v=$(awk -F' = ' '/^VERSION = /{v=$2} /^PATCHLEVEL = /{p=$2} /^SUBLEVEL = /{s=$2} END{print v"."p"."s}' kernel/Makefile)
+          echo "kver=$v" >> "$GITHUB_OUTPUT"
+          echo "kernel release version: $v"
+
       - name: EDK2 revision
         id: edk2rev
         run: echo "sha=$(git -C edk2 rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
@@ -868,9 +879,9 @@ jobs:
           # two-minute incremental build into the full 35 minute compile.
           # (The bundle cache above still keys on the script: the tarball really
           # does change when it changes.)
-          key: ccache-6.18.58-${{ steps.krev.outputs.sha }}-v1
+          key: ccache-${{ steps.kver.outputs.kver }}-${{ steps.krev.outputs.sha }}-v1
           restore-keys: |
-            ccache-6.18.58-
+            ccache-${{ steps.kver.outputs.kver }}-
 
       - name: Install ccache
         run: |
@@ -898,7 +909,7 @@ jobs:
           CCACHE_COMPRESS: 1
           CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
           KCC: ccache aarch64-linux-gnu-gcc
-          KVER: 6.18.58
+          KVER: ${{ steps.kver.outputs.kver }}
           SRC: ${{ github.workspace }}/kernel
           EDK2_ROOT: ${{ github.workspace }}/edk2
         run: |
