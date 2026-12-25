@@ -802,6 +802,10 @@ jobs:
         id: krev
         run: echo "sha=$(git -C kernel rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: EDK2 revision
+        id: edk2rev
+        run: echo "sha=$(git -C edk2 rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Install kernel build dependencies
         run: |
           # The runner image points apt at its own region mirror
@@ -838,7 +842,7 @@ jobs:
           # minute kernel build stays cacheable and only the cheap post-processing
           # runs when the device tree changes". Having them in the key broke that
           # promise: a one-line change to fdt_merge.js forced a full rebuild.
-          key: kernel-bundle-${{ steps.krev.outputs.sha }}-${{ hashFiles('fnnas/kmod/**', 'Tools/build-kernel.sh', 'Tools/a3-pinctrl-msdc1/**', 'tools/a3-peek/**') }}
+          key: kernel-bundle-${{ steps.krev.outputs.sha }}-${{ steps.edk2rev.outputs.sha }}-${{ hashFiles('fnnas/kmod/**', 'Tools/build-kernel.sh', 'Tools/a3-pinctrl-msdc1/**', 'tools/a3-peek/**') }}
 
       # ccache keeps object files between runs, so a config change or a small
       # patch costs a partial rebuild instead of the full 35 minutes.
