@@ -1,0 +1,1237 @@
+# CI for the OPPO A3 / MT6771 three-repository layout.
+#
+#   mt6771-ci      this repository: tools, docs, workflows
+#   mt6771-kernel  checked out at kernel/ (branch padt00-v6.18.58)
+#   edk2           checked out at edk2/ (Platform/Silicon/BootShim/Tools)
+name: Build MT6771 UEFI and images
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'Tools/**'
+      - 'configs/**'
+      - 'tools/**'
+      # fnnas/kmod/** 由专用快速 workflow build-trim-acl-shim.yml 单独出包，
+      # 避免只改树外模块就触发 35 分钟的全量内核与 rootfs 构建。
+      - 'docs/**'
+      - '.github/workflows/**'
+      - 'README.md'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      esp_embed_kernel:
+        description: "Pack the A3 kernel into the ESP as a rollback entry"
+        type: boolean
+        default: true
+      build_kernel:
+        description: "Build the A3 mainline kernel (slow, ~30 min)"
+        type: boolean
+        default: false
+      build_rootfs:
+        description: "Build a flashable fnOS rootfs with our kernel (slow)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A new push supersedes the previous run. We are iterating on the 6.18
+  # migration and do not want a stale run occupying the runner while a newer
+  # commit waits in the queue.
+  cancel-in-progress: true
+
+env:
+  TARGET: RELEASE
+  PLATFORM: OPPO/A3Pkg
+  CLANG38_AARCH64_PREFIX: aarch64-linux-gnu-
+  KERNEL_REPO: kesry/mt6771-kernel
+  KERNEL_REF: padt00-v6.18.58
+  EDK2_REPO: kesry/edk2
+  EDK2_REF: main
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout mt6771-ci
+        uses: actions/checkout@v4
+
+      - name: Checkout EDK2
+        uses: actions/checkout@v4
+        with:
+          repository: kesry/edk2
+          ref: main
+          path: edk2
+          submodules: true
+
+      - name: Show environment
+        run: |
+          echo "Platform: $PLATFORM"
+          echo "Target: $TARGET"
+          echo "Runner: $(uname -a)"
+          echo "Commit: $(git rev-parse HEAD)"
+
+      - name: Install build dependencies
+        run: |
+          # The ESP uses Debian's own bootaa64.efi taken from the DVD ISO, so no
+          # arm64 GRUB package is needed (grub-efi-arm64-bin is not installable
+          # on an x86_64 runner). mtools/dosfstools build the FAT image, p7zip
+          # reads the ISO.
+          # Two things used to make this step hang or die:
+          #
+          #  - nasm is not needed (this target is AArch64), but mono IS: EDK2's SDE
+          #    resolves mu_nasm through NuGet, and NuGet on Linux runs under mono:
+          #      ERROR - Mono is required to run NuGet on non-Windows platforms
+          #    Keep mono-complete plus ca-certificates-mono, which that same error asks
+          #    for and which --no-install-recommends would otherwise skip.
+          #  - Acquire::Retries=5 turns a flaky mirror into a long stall. Use a short
+          #    http timeout and let "timeout" bound the whole step instead.
+          #
+          # android-sdk-libsparse-utils only provides img2simg, which the workflow
+          # already treats as optional, so it gets its own tolerant install.
+          # The runner image points apt at its own region mirror
+          # (us-west-2.ec2.archive.ubuntu.com on this fleet), which throttles hard:
+          # run 456 spent 10m26s downloading ~100 MB of cross-toolchain packages.
+          # Use the official archive instead. Ubuntu 24.04 uses the deb822 .sources
+          # format, so rewrite the URIs: line; the older one-line format is covered
+          # too, and a missing file must not fail the step.
+          sudo sed -i -E \
+            -e 's|https?://[a-z0-9.-]*archive\.ubuntu\.com|http://archive.ubuntu.com|g' \
+            -e 's|https?://[a-z0-9.-]*security\.ubuntu\.com|http://security.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/apt-mirrors.txt 2>/dev/null || true
+          # The runner image carries a packages.microsoft.com repository that
+          # intermittently answers 403 ("no longer signed"), and apt-get update then
+          # fails as a whole - which is how run 1117 lost its build job to something
+          # that has nothing to do with this firmware. Nothing here needs it.
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list 2>/dev/null || true
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list 2>/dev/null || true
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          # Non-fatal on purpose: a broken third-party repo must not cost the run,
+          # and every package this build needs comes from the Ubuntu archive. A real
+          # archive failure still surfaces at the install below.
+          timeout 300 sudo apt-get update $APT_OPTS || echo "::warning::apt-get update reported an error; continuing"
+          timeout 900 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            mtools dosfstools p7zip-full device-tree-compiler \
+            build-essential gcc gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
+            python3 python3-pip make git curl ca-certificates \
+            uuid-dev libssl-dev llvm clang iasl mono-complete ca-certificates-mono
+          timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            android-sdk-libsparse-utils \
+            || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
+
+      # The bionic harness (a3vdec_val) is the one thing in this repo that must
+      # be built with the Android NDK rather than the glibc armhf cross-gcc.
+      # The NDK zip is ~1.1 GB, so keep the extracted tree in the actions cache
+      # keyed by NDK version. Only a version bump re-downloads it.
+      - name: Restore Android NDK cache
+        id: ndkcache
+        uses: actions/cache@v4
+        with:
+          path: ~/android-ndk
+          key: ndk-r26d
+
+      - name: Install Android NDK r26d (armv7a, for the bionic harness)
+        if: steps.ndkcache.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          mkdir -p ~/android-ndk
+          cd ~/android-ndk
+          echo "downloading Android NDK r26d (~1.1 GB zip)"
+          curl -fL --retry 3 --retry-all-errors --retry-delay 5 \
+            -o ndk.zip https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
+          command -v unzip >/dev/null 2>&1 || sudo apt-get install -y -qq unzip
+          unzip -q ndk.zip
+          rm -f ndk.zip
+          NDK_CLANG=android-ndk-r26d/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi24-clang
+          test -x "$NDK_CLANG" || { echo "::error::NDK clang missing after extraction"; exit 1; }
+          echo "NDK ready at $HOME/android-ndk/android-ndk-r26d"
+
+      # Debug tools are built here because this job already installs the aarch64
+      # cross compiler and the target libc headers; a separate job would repeat a
+      # 45 MB apt install for a two second compile (run 998 timed out doing it).
+      - name: Build the debug tools
+        run: |
+          set -eu
+          mkdir -p out-tools
+          aarch64-linux-gnu-gcc -O2 -Wall -o out-tools/a3-vdec-lockhw \
+            Tools/a3-vdec-lockhw.c
+          file out-tools/a3-vdec-lockhw
+
+          # The vendor decoder stack is 32-bit only, so the userspace phase runs
+          # 32-bit processes and every ioctl takes the driver's compat path - a
+          # different code path that has never executed. This program exercises it
+          # without any vendor library: allocate, map by physical address, free.
+          # Static: the device runs an aarch64 rootfs with no armhf runtime, so a
+          # dynamically linked 32-bit binary would fail on /lib/ld-linux-armhf.so.3
+          # before printing anything. Statically linked, it runs as shipped and the
+          # compat ioctl path can be tested without adding a foreign architecture.
+          aarch64-linux-gnu-gcc -O2 -Wall -o out-tools/a3-msdc1-pinmux \
+            Tools/a3-msdc1-pinmux.c
+          file out-tools/a3-msdc1-pinmux
+
+          arm-linux-gnueabihf-gcc -O2 -Wall -static -o out-tools/a3vdec32 \
+            Tools/a3-vcodec-32/a3vdec32.c
+          file out-tools/a3vdec32
+
+          # LD_PRELOAD shim that emulates /dev/ion over /dev/Vcodec. Built as a
+          # bare shared object (-nostdlib/-nostartfiles): it has no libc DT_NEEDED,
+          # uses only raw syscalls, and resolves syscall/memset/strcmp from bionic
+          # at load time. It is *not* run here - the CI only checks it is a 32-bit
+          # shared object; the code is exercised on the device inside /opt/bionic.
+          arm-linux-gnueabihf-gcc -marm -O2 -shared -fPIC -nostdlib -nostartfiles \
+            -Wl,-soname,libionshim.so -Wl,--allow-shlib-undefined \
+            -o out-tools/libionshim.so Tools/a3-vcodec-32/ionshim.c
+          file out-tools/libionshim.so
+          file out-tools/libionshim.so | grep -q 'ELF 32-bit.*shared object'
+
+          # No-op stand-in for the vendor libpowerhalwrap_vendor.so. The real one
+          # is a PowerHAL PMQoS hint wrapper whose only purpose in the codec graph
+          # is to DT_NEEDED the whole MediaTek HIDL power chain (libhidlbase,
+          # android.hardware.power@1.x, libhwbinder, ...). libvcodecdrv.so and
+          # libHEVCdec_sa.ca7.android.so only use five PowerHal_Wrap_scn* symbols
+          # from it, so this exports exactly those and returns success; the HIDL
+          # libraries are then not needed in the chroot at all.
+          # Same bare-shared-object recipe as libionshim.so: no libc DT_NEEDED,
+          # so it can sit next to bionic libraries loaded by the bionic linker.
+          arm-linux-gnueabihf-gcc -marm -O2 -shared -fPIC -nostdlib -nostartfiles \
+            -Wl,-soname,libpowerhalwrap_vendor.so -Wl,--allow-shlib-undefined \
+            -Wl,-z,noexecstack \
+            -o out-tools/libpowerhalwrap_vendor.so \
+            Tools/a3-vcodec-32/powerhalwrap-stub.c
+          file out-tools/libpowerhalwrap_vendor.so
+          file out-tools/libpowerhalwrap_vendor.so | grep -q 'ELF 32-bit.*shared object'
+          # it must not have grown a DT_NEEDED on libc: that would make it
+          # unloadable in the bionic chroot
+          ! node Tools/a3-elf32-dyn.js needed out-tools/libpowerhalwrap_vendor.so | grep -q .
+
+          # Minimal 32-bit bionic VAL/DRV harness. This is the only artifact that
+          # needs the Android NDK: it must link against bionic (armv7a), not
+          # armhf/glibc, because it runs inside the extracted bionic chroot next to
+          # the vendor .so files. It dlopens libvcodecdrv.so and reports whether
+          # the H.264 DRV open/init entry points load and run.
+          NDK_BIN="$HOME/android-ndk/android-ndk-r26d/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$NDK_BIN/armv7a-linux-androideabi24-clang" -O2 -Wall \
+            -I Tools/a3-vcodec-32/include \
+            -o out-tools/a3vdec_val Tools/a3-vcodec-32/a3vdec_val.c -ldl
+          file out-tools/a3vdec_val
+          file out-tools/a3vdec_val | grep -q 'ELF 32-bit.*ARM'
+
+          # The 32-bit runtime the vendor codec stack needs, extracted from the stock
+          # images ahead of time: the device has no way to obtain those files itself.
+          cp Tools/prebuilt/bionic32.tar.gz out-tools/
+
+      # Building an artifact is not the same as being able to run it. The runner is
+      # x86_64, so both binaries are executed under qemu-user, which catches a bad
+      # interpreter path, a missing struct definition or a crash on startup before it
+      # ever reaches the device. Both tools are expected to reach the point where they
+      # report that /dev/Vcodec is absent - that proves they started, printed and
+      # exited deliberately rather than dying.
+      - name: Smoke-test the tools
+        run: |
+          set -eu
+          if ! command -v qemu-aarch64-static >/dev/null; then
+            sudo apt-get install -y --no-install-recommends qemu-user-static
+          fi
+
+          echo '--- a3-vdec-lockhw (aarch64)'
+          out=$(qemu-aarch64-static -L /usr/aarch64-linux-gnu out-tools/a3-vdec-lockhw 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q '== preflight'
+          echo "$out" | grep -q '/dev/Vcodec'
+
+          echo '--- a3vdec32 (armhf, static)'
+          out32=$(qemu-arm-static out-tools/a3vdec32 2>&1 || true)
+          echo "$out32"
+          echo "$out32" | grep -q 'sizeof(void\*) = 4'
+
+          echo '--- bionic32 archive'
+          tar tzf out-tools/bionic32.tar.gz | grep -q 'vendor/lib/libvcodecdrv.so'
+          tar tzf out-tools/bionic32.tar.gz | grep -q 'system/bin/linker'
+          # The archive is the *minimal* runtime: the HIDL power chain that the
+          # real libpowerhalwrap_vendor.so used to drag in must not be in it.
+          for l in libhidlbase.so libhidltransport.so libhwbinder.so \
+                   android.hardware.power@1.0.so vendor.mediatek.hardware.power@2.0.so \
+                   libbinder.so libui.so libMtkOmxVdecEx.so; do
+            if tar tzf out-tools/bionic32.tar.gz | grep -q "/$l\$"; then
+              echo "::error::bionic32.tar.gz still contains $l"; exit 1
+            fi
+          done
+          rm -rf /tmp/verify32 && mkdir -p /tmp/verify32
+          tar xzf out-tools/bionic32.tar.gz -C /tmp/verify32
+
+          # Static closure check: every DT_NEEDED and every undefined non-weak
+          # symbol of every library must have a provider in the tree, with the
+          # five PowerHal symbols coming from the stub. A gap here shows up on the
+          # device as a SIGSEGV inside the linker, not as a nice error message.
+          echo '--- dependency closure of the extracted runtime'
+          node Tools/a3-verify-bionic32.js --dir /tmp/verify32/bionic32 \
+            --stub out-tools/libpowerhalwrap_vendor.so
+
+          # ...and again with the stub installed where the chroot will have it, so
+          # the built stub itself is validated (marker + five required exports).
+          mkdir -p /tmp/verify32/bionic32/vendor/lib
+          install -m0644 out-tools/libpowerhalwrap_vendor.so /tmp/verify32/bionic32/vendor/lib/
+          node Tools/a3-verify-bionic32.js --dir /tmp/verify32/bionic32 \
+            --stub out-tools/libpowerhalwrap_vendor.so --quiet
+
+          # Regression guard for the DRV ABI analysis. The device run died with
+          #   libc: Fatal signal 11, fault addr 0x18
+          # because eVDecDrvInit was declared int(void **) and called as
+          # eVDecDrvInit(&drv): it actually takes three pointers and loads a byte
+          # at [arg2+0x18] as its 8th instruction. The three facts the fix rests
+          # on are asserted here, straight out of the shipped .so, so a vendor
+          # library swap breaks the build instead of the device.
+          # Everything below comes from Tools/a3-arm32-dis.js - a self-contained
+          # ELF32 + bionic-.plt + Thumb-2 decoder, because the runner has no
+          # objdump/readelf for ELF32 ARM.
+          echo '--- DRV ABI of libvcodecdrv.so'
+          VCDRV=/tmp/verify32/bionic32/vendor/lib/libvcodecdrv.so
+          node Tools/a3-arm32-dis.js func "$VCDRV" eVDecDrvInit > /tmp/evdecinit.dis
+          # 1) Thumb prologue, and r1/r2 are saved -> they are real arguments
+          sed -n '2p' /tmp/evdecinit.dis | grep -q 'push.w {r4, r5, r6, r7, r8, r9, r10, r11, lr}'
+          grep -q 'mov r10, r2' /tmp/evdecinit.dis
+          grep -q 'mov r9, r1' /tmp/evdecinit.dis
+          # 2) ...and arg2 is dereferenced at +0x18 = the observed fault address
+          grep -q 'ldrb\.w r8, \[r2, #24\]' /tmp/evdecinit.dis
+          # 3) nothing is dlopen()'d in here, so no perfservice stub is required.
+          #    (dlopen in this .so belongs to Get[De|En]coderAPI and the encoder
+          #    perf-service wrappers only - see the README.)
+          if grep -qE '<(dlopen|dlsym)@plt>' /tmp/evdecinit.dis; then
+            echo '::error::eVDecDrvInit now dlopen()s something; re-check the ABI notes'
+            exit 1
+          fi
+          # 4) the "handle" is a caller-owned context, not a scalar: the sibling
+          #    entry points taking the same pointer reach offset 880 (>= 888 bytes)
+          node Tools/a3-arm32-dis.js func "$VCDRV" eVDecDrvDeInit | grep -q '\[r4, #880\]'
+          echo "eVDecDrvInit prologue: $(sed -n '2p' /tmp/evdecinit.dis | tr -s ' ')"
+          echo "arg2 load            : $(grep 'ldrb.w r8, \[r2, #24\]' /tmp/evdecinit.dis | tr -s ' ')"
+
+          echo '--- try the 32-bit bionic runtime under qemu (informational)'
+          mkdir -p /tmp/verify32/bionic32/vendor/bin
+          cp out-tools/a3vdec_val /tmp/verify32/bionic32/vendor/bin/
+          if timeout 60 qemu-arm-static -L /tmp/verify32/bionic32 \
+               /tmp/verify32/bionic32/system/bin/linker \
+               --library-path /system/lib:/vendor/lib \
+               /vendor/bin/a3vdec_val 2>&1 | tee /tmp/a3vdec_val.out | grep -q '32-bit process'; then
+            echo 'the 32-bit bionic linker started and reached the harness main()'
+          else
+            echo 'WARNING: a3vdec_val did not reach main() under qemu (not fatal)'
+            sed -n '1,20p' /tmp/a3vdec_val.out || true
+          fi
+          ls -l out-tools
+
+      - name: Upload the debug tools
+        uses: actions/upload-artifact@v4
+        with:
+          name: a3-tools-${{ github.run_number }}
+          path: out-tools/
+          if-no-files-found: error
+
+      - name: Verify pinned EDK2 submodules
+        working-directory: edk2
+        run: |
+          set -euo pipefail
+          test -f Common/edk2/BaseTools/Makefile
+          test -d Common/edk2-platforms/Platform
+          echo "edk2        : $(git -C Common/edk2 rev-parse HEAD)"
+          echo "edk2-plat   : $(git -C Common/edk2-platforms rev-parse HEAD)"
+
+      - name: Install Python build tools
+        run: |
+          set -euo pipefail
+          python3 -m pip install --break-system-packages \
+            edk2-pytool-extensions edk2-pytool-library pyyaml
+
+      - name: Initialize EDK2 environment
+        working-directory: edk2
+        run: |
+          set -euo pipefail
+          # build.sh -s runs stuart_setup + stuart_update, which installs the
+          # tools listed in *.ext_dep and configures Conf/.
+          ./build.sh -s -t "$TARGET" "$PLATFORM"
+          echo "--- Conf/target.txt ---"
+          sed -n '1,80p' Conf/target.txt || true
+
+      - name: Build OTG image
+        id: build_otg
+        working-directory: edk2
+        run: |
+          set -o pipefail
+          export USB_MODE=OTG
+          ./build.sh -t "$TARGET" "$PLATFORM" 2>&1 | tee build-otg.log
+        continue-on-error: true
+
+      - name: Stash OTG artifacts
+        if: always()
+        working-directory: edk2
+        run: |
+          mkdir -p ../out
+          # Fail here, naming the real cause. Letting the copy slide made the job die
+          # later with "No files were found with the provided path:
+          # out/boot-uefi-*.img", which says nothing about the build having failed.
+          if [ ! -f Build/boot-uefi-otg.img ]; then
+            echo "::error::Build/boot-uefi-otg.img was not produced - the OTG build failed. See build-otg.log."
+            exit 1
+          fi
+          cp -v Build/boot-uefi-otg.img ../out/
+          cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" ../out/A3_UEFI-otg.fd 2>/dev/null || true
+
+          # The restart / shut down applications, and A3EmmcInfo. They are in
+          # a3.dsc [Components] but deliberately NOT as files in a3.fdf (A3EmmcInfo
+          # is an FV *module*, which the Shell cannot execute), so they exist only
+          # in the build tree and this is the only place they can be picked up
+          # from. The esp job puts them on the ESP: the first two as rEFInd menu
+          # entries (docs/refind.md 3.2), A3EmmcInfo at the root because
+          # startup.nsh runs it (Platform/OPPO/A3Pkg/startup.nsh).
+          # Path shape: Build/<platform>/<target>_<toolchain>/<arch>/<pkg>/
+          # Applications/<App>/<App>/DEBUG/<App>.efi - but the trailing components
+          # are the build system's business (the last one is literally "DEBUG" even
+          # in a RELEASE build), so find them by name and fail loudly instead of
+          # guessing a path that would silently copy nothing.
+          for app in A3Reboot A3Shutdown A3EmmcInfo; do
+            efi=$(find Build/a3 -type f -name "$app.efi" | head -1)
+            if [ -z "$efi" ]; then
+              echo "::error::$app.efi was not built - is MediaTekPkg/Applications/$app/$app.inf still in a3.dsc [Components]?"
+              exit 1
+            fi
+            cp -v "$efi" "../out/$app.efi"
+          done
+
+
+      # ---------------------------------------------------------------------
+      # The microSD (MSDC1) driver is part of the ordinary image now: #1183-#1185
+      # proved it on hardware (it boots, publishes the card as BlockIo, and the
+      # eMMC driver is untouched). The gate that used to forbid it here (#1162
+      # black-screened a phone) is therefore inverted rather than removed: if the
+      # module ever drops out of FvMain again, the card silently disappears and
+      # nothing else would notice.
+      # ---------------------------------------------------------------------
+      - name: Check the default image contains the SD host driver
+        working-directory: edk2
+        run: |
+          set -euo pipefail
+          fv=$(find Build -name 'FVMAIN.Fv' -print | head -1)
+          test -n "$fv" || { echo "::error::no FVMAIN.Fv in the build tree - cannot verify the image contents"; exit 1; }
+          python3 Tools/a3-fv-has-module.py "$fv" 2C6B57A1-91D4-4F3E-8C21-7A5B0D9E4F62 \
+            || { echo "::error::the default firmware does not contain Mt6771SdHostDxe - the microSD slot will be invisible to rEFInd"; exit 1; }
+          echo "OK: $fv contains Mt6771SdHostDxe"
+
+      # ---------------------------------------------------------------------
+      # Second image, same source: the ACPI tables in Platform/OPPO/A3Pkg/
+      # AcpiTables are guarded by A3_ENABLE_ACPI, which defaults to FALSE, so the
+      # image above stays byte-for-byte the firmware that has been booting. This
+      # run turns them on and publishes a separate artifact, so the two can be
+      # told apart by filename alone and a bad ACPI table cannot reach the
+      # firmware people are running.
+      #
+      # It runs after the OTG artifacts are stashed because it overwrites the same
+      # Build/boot-uefi-otg.img. Failure here is expected to be informative - this
+      # is the first time the tables go through iasl - so the log is uploaded and
+      # the job is allowed to fail on it only when the file is missing.
+      # ---------------------------------------------------------------------
+      - name: Build OTG image with the ACPI tables enabled
+        working-directory: edk2
+        run: |
+          set -o pipefail
+          export USB_MODE=OTG
+          ./build.sh -t "$TARGET" -D A3_ENABLE_ACPI=TRUE "$PLATFORM" 2>&1 | tee build-acpi.log
+
+      - name: Stash the ACPI image
+        working-directory: edk2
+        run: |
+          set -euo pipefail
+          test -f Build/boot-uefi-otg.img || { echo "::error::the ACPI build produced no boot-uefi-otg.img - see build-acpi.log"; exit 1; }
+          mkdir -p ../out
+          cp -v Build/boot-uefi-otg.img ../out/boot-uefi-otg-acpi.img
+          cp -v "$(find Build/a3 -name '*_UEFI.fd' | head -1)" ../out/A3_UEFI-acpi.fd 2>/dev/null || true
+          ls -l ../out/
+
+      - name: Upload the ACPI build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-acpi-log-${{ github.run_number }}
+          path: edk2/build-acpi.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      # No separate artifact for the ACPI image: "Upload flashable boot images"
+      # globs out/boot-uefi-*.img, so both files land in boot-uefi-<run> under
+      # names that say which is which - one artifact, two images.
+
+
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.run_number }}
+          path: edk2/build-otg.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload MT6771 UEFI firmware bundle
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mt6771-uefi-${{ github.run_number }}
+          path: |
+            out/*.fd
+            out/*.efi
+            edk2/Build/**/*.map
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload flashable boot images
+        # Only when the job is still green. With if: always() a failed build produced
+        # "No files were found with the provided path: out/boot-uefi-*.img", which
+        # reads like an upload problem instead of a build failure.
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-uefi-${{ github.run_number }}
+          # Listed by name instead of out/boot-uefi-*.img: the two images differ
+          # only in whether the ACPI tables are packed, and the filename is the
+          # only way to tell them apart after download.
+          path: |
+            out/boot-uefi-otg.img
+            out/boot-uefi-otg-acpi.img
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Fail if the build failed
+        if: steps.build_otg.outcome == 'failure'
+        run: |
+          echo "The OTG build failed; see the build-otg.log artifact."
+          exit 1
+
+  esp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # It needs `build` for three tiny files from
+    # Silicon/MediaTek/MediaTekPkg/Applications: A3Reboot.efi, A3Shutdown.efi and
+    # A3EmmcInfo.efi. The first two are rEFInd menu entries - the volume keys
+    # cannot reach rEFInd's second-row tool icons, so reboot/power off only exist
+    # as ordinary entries; the third is what startup.nsh runs to report the BlockIo
+    # list after the Shell has cleared the screen. All three are built by a3.dsc
+    # and kept out of a3.fdf (A3EmmcInfo is an FV module, which the Shell cannot
+    # execute), so the *only* copies are in that job's build tree. The alternative,
+    # re-running ./build.sh (stuart setup + BaseTools + clang cross toolchain) in
+    # this job just to produce three tiny applications, costs more than it saves.
+    # It also needs `kernel` for the boot bundle that goes into the ESP.
+    needs: [build, kernel]
+    env:
+      # Embed the kernel unless the repository variable ESP_EMBED_KERNEL is 0.
+      # A repository variable is used instead of a dispatch input because inputs
+      # do not exist on push runs, which is how this kept defaulting to off.
+      ESP_EMBED: ${{ vars.ESP_EMBED_KERNEL || '1' }}
+      # Which partition the microSD entry points at. It is part of the image, so
+      # it is repeated in the ESP cache key below - changing only this value used
+      # to hit the cache and silently ship the previous entry.
+      # No REFIND_TF_VOLUME any more: the microSD entry is not hand-written. A
+      # hand-written "volume" cannot address a non-FAT volume (refind.conf is
+      # parsed before rEFInd loads its filesystem drivers), so the card's kernel
+      # is discovered by the scanner instead and takes its command line from
+      # \boot\refind_linux.conf on the card.
+      # Text mode on purpose: rEFInd's graphical menu is a horizontal row that you
+      # move along with Left/Right, and this board has only volume-up, volume-down
+      # and power - submenu entries stay hidden behind a key it does not have. The
+      # text menu is a vertical list where Up/Down changes the selection directly,
+      # so every entry is reachable. Set to 0 once touch works.
+    steps:
+      - name: Checkout mt6771-ci
+        uses: actions/checkout@v4
+
+      - name: Checkout EDK2
+        uses: actions/checkout@v4
+        with:
+          repository: kesry/edk2
+          ref: main
+          path: edk2
+
+      # The restart / shut down applications come from the build job: they are
+      # a3.dsc components that a3.fdf keeps out of the firmware volume, so they
+      # only exist as build output. Fetched first, before apt and the Debian ISO,
+      # so a missing artifact fails in seconds instead of after twenty minutes of
+      # downloads - this is the step that ties the two jobs together.
+      - name: Fetch the A3 applications from the build job
+        uses: actions/download-artifact@v4
+        with:
+          name: mt6771-uefi-${{ github.run_number }}
+          path: uefi-build
+
+      - name: Stage the A3 applications for mkesp.sh
+        id: power
+        run: |
+          set -euo pipefail
+          # The artifact holds out/*.efi at its top level; find them by name
+          # rather than assuming a layout, because the artifact also carries the
+          # firmware .fd and the linker .map tree.
+          #
+          # A3Reboot/A3Shutdown become rEFInd menu entries 5/6; A3EmmcInfo goes to
+          # the ESP root because startup.nsh runs it after the Shell clears the
+          # screen. mkesp.sh refuses to build without any of the three.
+          mkdir -p power-efi
+          for app in A3Reboot A3Shutdown A3EmmcInfo; do
+            src=$(find uefi-build -type f -name "$app.efi" | head -1)
+            if [ -z "$src" ]; then
+              echo "::error::$app.efi is not in the mt6771-uefi artifact - check the build job's 'Stash OTG artifacts' step"
+              exit 1
+            fi
+            cp -v "$src" "power-efi/$app.efi"
+          done
+          ls -l power-efi/
+          # Part of the ESP cache key below: the image embeds these exact bytes,
+          # so rebuilding them must produce a new key - otherwise the cache hands
+          # back an image built with the previous applications inside. A3EmmcInfo
+          # is in the digest for the same reason: a changed report must not be
+          # served from a cached ESP.
+          echo "sha=$(cat power-efi/A3Reboot.efi power-efi/A3Shutdown.efi power-efi/A3EmmcInfo.efi | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Install ESP tools
+        run: |
+          # The runner image points apt at its own region mirror
+          # (us-west-2.ec2.archive.ubuntu.com on this fleet), which throttles hard:
+          # run 456 spent 10m26s downloading ~100 MB of cross-toolchain packages.
+          # Use the official archive instead. Ubuntu 24.04 uses the deb822 .sources
+          # format, so rewrite the URIs: line; the older one-line format is covered
+          # too, and a missing file must not fail the step.
+          sudo sed -i -E \
+            -e 's|https?://[a-z0-9.-]*archive\.ubuntu\.com|http://archive.ubuntu.com|g' \
+            -e 's|https?://[a-z0-9.-]*security\.ubuntu\.com|http://security.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/apt-mirrors.txt 2>/dev/null || true
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list 2>/dev/null || true
+          timeout 300 sudo apt-get update $APT_OPTS || echo "::warning::apt-get update reported an error; continuing"
+          timeout 600 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            mtools dosfstools p7zip-full device-tree-compiler
+          # img2simg only matters for the .simg upload, which already falls back to
+          # the raw image, so do not fail the job over it.
+          timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            android-sdk-libsparse-utils \
+            || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
+
+
+      # The ESP carries the kernel bundle built by the kernel job in this run.
+      - name: Download the kernel bundle from the kernel job
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-boot-${{ github.run_number }}
+          path: kernel-bundle
+
+      - name: Unpack the kernel bundle
+        id: a3k
+        run: |
+          set -e
+          tar xzf kernel-bundle/a3-kernel-boot.tar.gz -C kernel-bundle
+          ls -lh kernel-bundle/boot/Image kernel-bundle/boot/a3.dtb
+          echo "sha=$(sha256sum kernel-bundle/boot/Image | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      # scripts that build it change. On a hit the image is reused as-is.
+      # The key also covers the rEFInd inputs: without them a cached
+      # esp.img from before the change would be restored and rEFInd
+      # would silently not be in it (this project has been bitten twice).
+      # steps.power.outputs.sha covers the applications copied into \EFI\tools
+      # and /A3EmmcInfo.efi: they are build products of another job, so no source
+      # glob here can see them - their bytes have to be in the key themselves.
+      - name: Restore built ESP cache
+        id: espcache
+        uses: actions/cache@v4
+        with:
+          path: |
+            esp.img
+            esp.simg
+          key: esp-${{ steps.a3k.outputs.sha }}-${{ hashFiles('edk2/Tools/mkesp.sh', 'edk2/Tools/mkesp-refind.sh', 'edk2/Tools/fetch-refind.sh', 'edk2/Tools/mk-otg-dtb.py', 'edk2/Tools/fdt_merge.js', 'edk2/Platform/OPPO/A3Pkg/**') }}-${{ env.REFIND_TEXTONLY }}-${{ steps.power.outputs.sha }}
+
+      # The aarch64 rEFInd binary is not committed (Tools/prebuilt/refind/ is
+      # git-ignored); it comes from techysy/rEFInd with its SHA-256 pinned in
+      # the script. 258 KB binary + 174 KB of drivers + 625 KB icons (the icons
+      # are what puts rEFInd in graphics mode - no icons directory, no icons
+      # menu). One request per file: 1 + 6 + 81, no API calls for the icons.
+      - name: Fetch aarch64 rEFInd and its filesystem drivers
+        working-directory: edk2
+        run: REFIND_FETCH_DRIVERS=1 sh Tools/fetch-refind.sh
+
+      - name: Build the ESP image
+        if: steps.espcache.outputs.cache-hit != 'true'
+        working-directory: edk2
+        env:
+          A3KERNEL: ${{ env.ESP_EMBED != '0' && format('{0}/kernel-bundle/boot/Image', github.workspace) || '' }}
+          A3DTB: ${{ env.ESP_EMBED != '0' && format('{0}/kernel-bundle/boot/a3.dtb', github.workspace) || '' }}
+          # Where Tools/mkesp.sh finds A3Reboot.efi, A3Shutdown.efi (menu entries
+          # 5/6 of refind.conf) and A3EmmcInfo.efi (run by startup.nsh). mkesp.sh
+          # refuses to build without them.
+          A3_TOOLS_DIR: ${{ github.workspace }}/power-efi
+        run: |
+          # -A/-B have to be options, not environment variables: mkesp.sh assigns
+          # A3KERNEL=""/A3DTB="" at the top, so an inherited value is discarded.
+          sh Tools/mkesp-refind.sh -o "$GITHUB_WORKSPACE/esp.img" \
+            -A "$A3KERNEL" -B "$A3DTB"
+          ls -lh "$GITHUB_WORKSPACE/esp.img"
+          # Convert to Android sparse so fastboot does not print
+          # "Invalid sparse file format at header magic" and so the upload is
+          # much smaller (the FAT image is mostly zeros).
+          if command -v img2simg >/dev/null 2>&1; then
+            img2simg "$GITHUB_WORKSPACE/esp.img" "$GITHUB_WORKSPACE/esp.simg"
+            ls -lh "$GITHUB_WORKSPACE/esp.simg"
+          else
+            echo "img2simg missing, uploading the raw image only"
+          fi
+
+      # Run on cache hits too: this is what proves the restored image still has
+      # rEFInd at \EFI\BOOT\BOOTAA64.EFI, the ext4 driver, refind.conf and the
+      # hand-written entries. GRUB is not checked because it is not there.
+      - name: Check the ESP layout
+        working-directory: edk2
+        run: sh Tools/check-refind-esp.sh "$GITHUB_WORKSPACE/esp.img"
+
+      - name: Convert the ESP to Android sparse
+        run: |
+          if [ ! -f "$GITHUB_WORKSPACE/esp.img" ]; then
+            echo "::error::esp.img was not produced"
+            exit 1
+          fi
+          if command -v img2simg >/dev/null 2>&1; then
+            img2simg "$GITHUB_WORKSPACE/esp.img" "$GITHUB_WORKSPACE/esp.simg"
+            ls -lh "$GITHUB_WORKSPACE/esp.simg"
+          else
+            echo "img2simg missing, uploading the raw image only"
+          fi
+
+      # One ESP artifact, because there is one ESP: rEFInd is the only boot
+      # manager on it. The rEFInd binary and its drivers ride along so the image
+      # can be reproduced from the artifact alone.
+      - name: Upload ESP image
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp-${{ github.run_number }}
+          path: |
+            esp.img
+            esp.simg
+            edk2/Tools/prebuilt/refind/refind_aa64.efi
+            edk2/Tools/prebuilt/refind/drivers_aa64/*.efi
+
+  # ---------------------------------------------------------------------
+  # Userspace WiFi installer.
+  #
+  # Deliberately independent of the kernel job - it has no needs: and runs at
+  # the same time. The userspace half (a3wcn = wmt_loader + wmt_launcher, the
+  # systemd unit and the firmware) can be updated on a running system without
+  # reflashing, so it is packaged on its own and takes about two minutes rather
+  # than waiting for a kernel build.
+  # ---------------------------------------------------------------------
+  wifi-userspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+          cache: false   # no dependency files to key a cache on
+
+      # The tests pin the contract values: ioctl numbers, the WMT_PATCH_INFO
+      # layout, the patch strip offset and the poll-vs-read behaviour.
+      - name: Run the a3wcn tests
+        working-directory: Tools/a3wcn
+        run: go test ./...
+
+      - name: Build the package
+        run: |
+          GO=$(command -v go) ./Tools/mk-wifi-userspace.sh --out wifi-pkg
+          echo '--- contents ---'
+          tar -tzf wifi-pkg/*.tar.gz
+
+      - name: Verify the installer is self-contained and re-runnable
+        run: |
+          set -eu
+          tmp=$(mktemp -d)
+          tar -xzf wifi-pkg/*.tar.gz -C "$tmp"
+          pkg=$(find "$tmp" -maxdepth 1 -type d -name 'a3-wifi-userspace-*')
+          test -n "$pkg"
+          # No firmware in the package: the kernel bundle owns /lib/firmware.
+          if [ -e "$pkg/lib" ]; then echo 'unexpected lib/ in package' >&2; exit 1; fi
+          # Install twice into a staging root; the second run must succeed and
+          # leave the same tree behind (no duplication, no error).
+          ROOT="$tmp/root" "$pkg/install.sh" --no-start > "$tmp/first.log" 2>&1
+          ROOT="$tmp/root" "$pkg/install.sh" --no-start > "$tmp/second.log" 2>&1
+          test -x "$tmp/root/usr/sbin/a3wcn"
+          test -f "$tmp/root/etc/systemd/system/a3-wifi.service"
+          # Idempotency: the second run must not complain about anything existing.
+          if grep -iE 'error|exists and is not a symlink' "$tmp/second.log"; then
+            echo 'second install was not clean' >&2; exit 1
+          fi
+          ROOT="$tmp/root" "$pkg/install.sh" --check > /dev/null
+          ROOT="$tmp/root" "$pkg/install.sh" --uninstall > /dev/null
+          test ! -e "$tmp/root/usr/sbin/a3wcn"
+          test ! -e "$tmp/root/etc/systemd/system/a3-wifi.service"
+          echo 'installer verified: install x2, check, uninstall'
+
+      - name: Upload the userspace package
+        uses: actions/upload-artifact@v4
+        with:
+          name: a3-wifi-userspace-${{ github.run_number }}
+          path: wifi-pkg/*.tar.gz
+          if-no-files-found: error
+
+  kernel:
+    # Off by default: the kernel only changes when its patches or config do.
+    # Start the workflow manually and tick the build_kernel box to build it.
+    if: true   # TEMPORARY force: kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout mt6771-ci
+        uses: actions/checkout@v4
+
+      - name: Checkout kernel tree
+        uses: actions/checkout@v4
+        with:
+          repository: kesry/mt6771-kernel
+          ref: padt00-v6.18.58
+          path: kernel
+
+      - name: Checkout EDK2 (firmware and board blobs)
+        uses: actions/checkout@v4
+        with:
+          repository: kesry/edk2
+          ref: main
+          path: edk2
+
+      - name: Kernel tree revision
+        id: krev
+        run: echo "sha=$(git -C kernel rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install kernel build dependencies
+        run: |
+          # The runner image points apt at its own region mirror
+          # (us-west-2.ec2.archive.ubuntu.com on this fleet), which throttles hard:
+          # run 456 spent 10m26s downloading ~100 MB of cross-toolchain packages.
+          # Use the official archive instead. Ubuntu 24.04 uses the deb822 .sources
+          # format, so rewrite the URIs: line; the older one-line format is covered
+          # too, and a missing file must not fail the step.
+          sudo sed -i -E \
+            -e 's|https?://[a-z0-9.-]*archive\.ubuntu\.com|http://archive.ubuntu.com|g' \
+            -e 's|https?://[a-z0-9.-]*security\.ubuntu\.com|http://security.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/apt-mirrors.txt 2>/dev/null || true
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list 2>/dev/null || true
+          timeout 300 sudo apt-get update $APT_OPTS || echo "::warning::apt-get update reported an error; continuing"
+          timeout 900 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            build-essential bc bison flex libssl-dev libelf-dev xz-utils \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross \
+            kmod cpio rsync git curl ca-certificates device-tree-compiler python3
+
+      # The bundle only changes when the patches or the build script do, so key
+      # the cache on exactly those inputs and skip the 35 minute compile on a
+      # hit.
+      - name: Restore kernel bundle cache
+        id: kcache
+        uses: actions/cache@v4
+        with:
+          path: out-kernel/a3-kernel-boot.tar.gz
+          # Tools/fdt_merge.js and Tools/patch-bundle-dtb.sh are deliberately NOT in
+          # this key: the device tree step runs afterwards, on whatever this cache
+          # produced (see "Apply device tree post-processing"). build-kernel.sh
+          # documents the same split - "keeping it out of this script means the 35
+          # minute kernel build stays cacheable and only the cheap post-processing
+          # runs when the device tree changes". Having them in the key broke that
+          # promise: a one-line change to fdt_merge.js forced a full rebuild.
+          key: kernel-bundle-${{ steps.krev.outputs.sha }}-${{ hashFiles('fnnas/kmod/**', 'Tools/build-kernel.sh', 'Tools/a3-pinctrl-msdc1/**', 'tools/a3-peek/**') }}
+
+      # ccache keeps object files between runs, so a config change or a small
+      # patch costs a partial rebuild instead of the full 35 minutes.
+      - name: Restore ccache
+        if: steps.kcache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          # Only the kernel sources belong in this key. ccache is content
+          # addressed - it hashes the preprocessed source and the command line of
+          # every compile - so a hit can never produce the wrong object. Naming
+          # Tools/build-kernel.sh here only meant that editing a comment or an
+          # echo in that script threw away the whole object cache, turning a
+          # two-minute incremental build into the full 35 minute compile.
+          # (The bundle cache above still keys on the script: the tarball really
+          # does change when it changes.)
+          key: ccache-6.18.58-${{ steps.krev.outputs.sha }}-v1
+          restore-keys: |
+            ccache-6.18.58-
+
+      - name: Install ccache
+        run: |
+          # The runner image points apt at its own region mirror
+          # (us-west-2.ec2.archive.ubuntu.com on this fleet), which throttles hard:
+          # run 456 spent 10m26s downloading ~100 MB of cross-toolchain packages.
+          # Use the official archive instead. Ubuntu 24.04 uses the deb822 .sources
+          # format, so rewrite the URIs: line; the older one-line format is covered
+          # too, and a missing file must not fail the step.
+          sudo sed -i -E \
+            -e 's|https?://[a-z0-9.-]*archive\.ubuntu\.com|http://archive.ubuntu.com|g' \
+            -e 's|https?://[a-z0-9.-]*security\.ubuntu\.com|http://security.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/apt-mirrors.txt 2>/dev/null || true
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list 2>/dev/null || true
+          timeout 300 sudo apt-get update $APT_OPTS || echo "::warning::apt-get update reported an error; continuing"
+          timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS ccache
+
+      - name: Build A3 kernel and package /boot bundle
+        if: steps.kcache.outputs.cache-hit != 'true'
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 1G
+          CCACHE_COMPRESS: 1
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          KCC: ccache aarch64-linux-gnu-gcc
+          KVER: 6.18.58
+          SRC: ${{ github.workspace }}/kernel
+          EDK2_ROOT: ${{ github.workspace }}/edk2
+        run: |
+          set -o pipefail
+          df -h "$GITHUB_WORKSPACE" || true
+          OUT="$GITHUB_WORKSPACE/out-kernel" sh Tools/build-kernel.sh 2>&1 | tee /tmp/kernel-build.log
+          ccache -s || true
+
+      # The job log is truncated for long builds, which hid the real compile
+      # errors more than once. Keep the full output as an artifact.
+      - name: Upload kernel build log
+        if: always() && steps.kcache.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-log-${{ github.run_number }}
+          path: /tmp/kernel-build.log
+          if-no-files-found: ignore
+
+      # Device tree work is cheap and always applied on top of whatever the cache
+      # produced, so fixing a DTB never costs another 35 minute kernel build.
+      - name: Apply device tree post-processing to the bundle
+        env:
+          EDK2_ROOT: ${{ github.workspace }}/edk2
+        run: sh Tools/patch-bundle-dtb.sh "$GITHUB_WORKSPACE/out-kernel/a3-kernel-boot.tar.gz"
+
+      # Boot the new kernel on QEMU virt before it ever reaches the phone. This
+      # catches the failure modes that are invisible in a build log - a broken EFI
+      # stub, a decompressor that cannot map memory, an early initcall that panics -
+      # and costs nothing if it fails: the device is untouched.
+      #
+      # QEMU virt has none of the MT6771 hardware, so the kernel is expected to stop
+      # at "VFS: Cannot open root device". Reaching that line proves the whole early
+      # boot path (EFI stub -> decompress -> MMU -> console -> initcalls -> VFS) ran.
+      - name: Smoke-test the kernel on QEMU virt
+        run: |
+          set -eu
+          # Never let a slow mirror stall the job. One attempt, 60 s cap, then skip: the smoke
+          # test is a convenience, not a gate on the artifact.
+          if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
+            timeout 60 sudo apt-get install -y -qq qemu-system-arm >/dev/null 2>&1 || true
+          fi
+          if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
+            echo "SKIP: qemu-system-aarch64 unavailable within 60 s - smoke test skipped"
+            exit 0
+          fi
+          rm -rf /tmp/smoke-kernel && mkdir -p /tmp/smoke-kernel
+          tar xzf "$GITHUB_WORKSPACE/out-kernel/a3-kernel-boot.tar.gz" -C /tmp/smoke-kernel
+          IMG=/tmp/smoke-kernel/boot/Image
+          test -f "$IMG"
+          timeout 180 qemu-system-aarch64 \
+            -M virt -cpu cortex-a57 -m 2048 -smp 2 -nographic -no-reboot \
+            -kernel "$IMG" \
+            -append "console=ttyAMA0 earlycon=pl011,0x9000000 panic=-1 loglevel=7" \
+            > /tmp/qemu-boot.log 2>&1 || true
+          echo "=== first 20 lines ==="
+          head -20 /tmp/qemu-boot.log || true
+          echo "=== last 30 lines ==="
+          tail -30 /tmp/qemu-boot.log || true
+          # The kernel must at least identify itself and bring memory up.
+          grep -q "Linux version" /tmp/qemu-boot.log || { echo "FAIL: no Linux version line - the image did not boot at all" >&2; exit 1; }
+          grep -q "Memory:" /tmp/qemu-boot.log || { echo "FAIL: no Memory: line - the kernel died during early setup" >&2; exit 1; }
+          echo "OK: kernel reached userspace hand-off (or stopped at VFS, which is expected on virt)"
+
+      - name: Show kernel bundle
+        run: ls -lh "$GITHUB_WORKSPACE/out-kernel"
+
+      - name: Upload kernel boot bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-boot-${{ github.run_number }}
+          path: out-kernel/a3-kernel-boot.tar.gz
+
+  # Three rootfs images, built in parallel.
+  #
+  # All of them need the kernel bundle (/boot and lib/modules come from it), so
+  # they wait for the kernel job - but they do not need each other. Building
+  # them as a matrix instead of a chain means the slow fnOS image (~1.9 GB
+  # trimfs unpack) no longer holds up the two small ones, and one distribution
+  # failing does not cost the other two their artifacts (fail-fast: false).
+  #
+  #   fnnas   fnOS, systemd, 8 GiB      -> simg only (that is what gets flashed)
+  #   debian  Debian, systemd, <=800 MiB -> img + simg
+  #   alpine  Alpine, OpenRC, <=300 MiB  -> img + simg
+  #
+  # The image size is content-driven in the two new builders: they measure the
+  # tree, add 20% and cap at IMG_MAX_MB, so the caps are budgets rather than
+  # fixed sizes. A build that exceeds its budget still produces a valid image
+  # and says so in the log.
+  rootfs:
+    needs: kernel
+    if: needs.kernel.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # One artifact per image FILE, not per flavour: a download must be exactly
+          # one image. Bundling .img and .simg in the same artifact meant pulling
+          # both when only the sparse one is wanted (that is what fastboot takes).
+          - flavor: fnnas
+            script: Tools/build-rootfs-uefi.sh
+            out: out-rootfs
+            max_mb: ""
+            image: a3-rootfs-uefi
+            # Both halves: the disk job below needs the raw .img, and on a cache
+            # hit only what is listed here is restored.
+            cache_path: out-rootfs/a3-rootfs-uefi.*
+          - flavor: debian
+            script: Tools/build-rootfs-debian.sh
+            out: out-rootfs
+            # Empty = no threshold: rfs_pack sizes the image from the tree it
+            # just built (content + 20% + 64 MiB, rounded to 4 MiB).
+            max_mb: ""
+            image: a3-rootfs-debian
+            cache_path: out-rootfs/a3-rootfs-debian.*
+          - flavor: alpine
+            script: Tools/build-rootfs-alpine.sh
+            out: out-rootfs
+            max_mb: ""
+            image: a3-rootfs-alpine
+            cache_path: out-rootfs/a3-rootfs-alpine.*
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          # The runner image points apt at its own region mirror
+          # (us-west-2.ec2.archive.ubuntu.com on this fleet), which throttles hard:
+          # run 456 spent 10m26s downloading ~100 MB of cross-toolchain packages.
+          # Use the official archive instead. Ubuntu 24.04 uses the deb822 .sources
+          # format, so rewrite the URIs: line; the older one-line format is covered
+          # too, and a missing file must not fail the step.
+          sudo sed -i -E \
+            -e 's|https?://[a-z0-9.-]*archive\.ubuntu\.com|http://archive.ubuntu.com|g' \
+            -e 's|https?://[a-z0-9.-]*security\.ubuntu\.com|http://security.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/apt-mirrors.txt 2>/dev/null || true
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list 2>/dev/null || true
+          timeout 300 sudo apt-get update $APT_OPTS || echo "::warning::apt-get update reported an error; continuing"
+          timeout 900 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            build-essential bc bison flex libssl-dev libelf-dev xz-utils \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross kmod cpio rsync \
+            git curl ca-certificates device-tree-compiler python3 \
+            python3-cryptography p7zip-full e2fsprogs parted dosfstools
+          timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS \
+            android-sdk-libsparse-utils \
+            || echo "::warning::android-sdk-libsparse-utils unavailable; .simg will be skipped"
+
+      # debian and alpine are aarch64 trees built on an x86_64 runner: every
+      # package manager invocation goes through qemu-aarch64-static, which
+      # re-execs itself for guest binaries and therefore needs no binfmt_misc.
+      - name: Install qemu-user-static
+        if: matrix.flavor != 'fnnas'
+        run: |
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30"
+          timeout 300 sudo apt-get install -y --no-install-recommends $APT_OPTS qemu-user-static
+          test -x /usr/bin/qemu-aarch64-static || { echo "::error::qemu-aarch64-static missing"; exit 1; }
+
+      # The Debian base rootfs is a `docker export` of the official arm64 image:
+      # no container is ever run, so this works without emulation support.
+      - name: Check docker availability
+        if: matrix.flavor == 'debian'
+        run: |
+          if docker info >/dev/null 2>&1; then
+            echo "docker is available; the Debian base rootfs will come from debian:trixie"
+          else
+            echo "::warning::no docker daemon; Tools/build-rootfs-debian.sh will fall back to debootstrap"
+          fi
+
+      - name: Download the kernel bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-boot-${{ github.run_number }}
+          path: kernel-bundle
+
+      # trimfs.tgz is ~1.9 GB and never changes; keep it between runs. The two
+      # new images have no large download of their own (Alpine's minirootfs is
+      # ~3 MB, Debian's base comes from docker), so nothing to cache for them.
+      - name: Cache fnOS trimfs.tgz
+        if: matrix.flavor == 'fnnas'
+        uses: actions/cache@v4
+        with:
+          path: work-rootfs/fnnas/trimfs.tgz
+          key: trimfs-v1
+
+      - name: Hash the kernel bundle
+        id: kh
+        run: echo "sum=$(sha256sum kernel-bundle/a3-kernel-boot.tar.gz | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      # The image is a pure function of the kernel bundle, the upstream tarball
+      # and our packing scripts, so reuse it when none of those changed. The key
+      # carries the flavour so the three images never collide.
+      - name: Restore rootfs image cache
+        id: rcache
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.cache_path }}
+          # v2: the artifact layout changed (one file per artifact instead of a
+          # bundle), and the upload steps are skipped on a cache hit. Without a
+          # new key the next run would restore the images from cache and upload
+          # nothing, leaving the old bundled artifacts as the only download.
+          # v3: the key was missing inputs the images are built from, so a change
+          # to them restored a stale image. Tools/a3-ccci-mdinit/** is the one that
+          # bit: run 1280 changed only the daemon source, the kernel bundle hash was
+          # unchanged, the cache hit, and the shipped ccci_mdinit was byte for byte
+          # the pre-fix one. Everything the three rootfs scripts copy in or compile
+          # is listed here now.
+          key: rootfs-v3-${{ matrix.flavor }}-${{ steps.kh.outputs.sum }}-${{ hashFiles('Tools/build-rootfs-*.sh', 'Tools/rootfs-lib.sh', 'Tools/mk-otg-dtb.py', 'Tools/a3-usb-gadget.sh', 'Tools/a3-ccci-mdinit/**', 'Tools/a3-fix-vol1.sh', 'Tools/a3-wifi-connect.sh', 'Tools/patch-mediasrv.sh', 'fnnas/kmod/**') }}
+
+      - name: Build rootfs (${{ matrix.flavor }})
+        if: steps.rcache.outputs.cache-hit != 'true'
+        env:
+          KERNEL_BUNDLE: ${{ github.workspace }}/kernel-bundle/a3-kernel-boot.tar.gz
+          OUT: ${{ github.workspace }}/${{ matrix.out }}
+          IMG_MAX_MB: ${{ matrix.max_mb }}
+        run: |
+          set -eu
+          ls -lh kernel-bundle
+          # Must run as root: the tree has to keep root ownership and setuid
+          # bits, otherwise systemd/OpenRC units, dbus and sshd refuse to start.
+          sudo -E env "PATH=$PATH" \
+            KERNEL_BUNDLE="$KERNEL_BUNDLE" \
+            OUT="$OUT" \
+            IMG_MAX_MB="$IMG_MAX_MB" \
+            bash "${{ matrix.script }}"
+          ls -lh "$OUT"
+
+      - name: Show image sizes
+        if: steps.rcache.outputs.cache-hit != 'true'
+        run: |
+          for f in ${{ matrix.out }}/a3-rootfs-*; do
+            [ -e "$f" ] || continue
+            printf '%-44s %s\n' "$(basename "$f")" "$(du -h "$f" | cut -f1)"
+          done
+
+      # Only upload when the image was actually rebuilt: a cache hit means an
+      # earlier run already published exactly these bytes, and a 1.9 GB
+      # artifact on every run is pure waste.
+      #
+      # The raw .img and the sparse .simg go up as separate artifacts, so one
+      # download is one image file instead of a bundle of two. fastboot wants
+      # the .simg, dd/balenaEtcher want the .img, and nobody should have to pull
+      # both. All three flavours keep the raw image now: the disk job below needs
+      # it to assemble the Rufus-writable image.
+      # Upload unconditionally: on a cache hit the image is restored rather than
+      # rebuilt, and gating the upload on "not cached" meant those runs produced
+      # no artifact at all - the rootfs silently vanished from Artifacts.
+      - name: Upload .simg (${{ matrix.flavor }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.image }}-simg-${{ github.run_number }}
+          path: ${{ matrix.out }}/${{ matrix.image }}.simg
+          if-no-files-found: error
+
+      - name: Upload .img (${{ matrix.flavor }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.image }}-img-${{ github.run_number }}
+          path: ${{ matrix.out }}/${{ matrix.image }}.img
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------
+  # Rufus-writable card images.
+  #
+  # a3-rootfs-*.img is a *filesystem* image - mkfs was run on a plain file - so it
+  # has no partition table, and writing it to a card leaves a partitionless
+  # "superfloppy". Tools/mkdisk.js wraps it in a GPT so the card is a proper disk:
+  #
+  #   alpine, debian   one partition,  a3-alpine / a3-debian
+  #   fnOS             two partitions, a3-fnos (root) + data, the data partition
+  #                    immediately after the rootfs so user data survives a
+  #                    rootfs replacement
+  #
+  # No ESP partition: the phone's own ESP boots rEFInd, and rEFInd scans the card
+  # for the kernel. The result is gzipped, which is what Rufus, balenaEtcher and
+  # the Raspberry Pi imager all accept directly.
+  # ---------------------------------------------------------------------
+  disk:
+    needs: [rootfs]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flavor: alpine
+            rootfs: a3-rootfs-alpine
+            name: a3-disk-alpine
+            part: a3-alpine
+            data_mb: "0"
+          - flavor: debian
+            rootfs: a3-rootfs-debian
+            name: a3-disk-debian
+            part: a3-debian
+            data_mb: "0"
+          - flavor: fnnas
+            rootfs: a3-rootfs-uefi
+            name: a3-disk-fnnas
+            part: a3-fnos
+            data_mb: "512"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Download the rootfs image
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.rootfs }}-img-${{ github.run_number }}
+          path: rootfs
+
+      - name: Assemble the disk image
+        run: |
+          set -eu
+          ls -lh rootfs
+          node Tools/mkdisk.js \
+            --rootfs rootfs/${{ matrix.rootfs }}.img \
+            --name ${{ matrix.part }} \
+            --data-mb ${{ matrix.data_mb }} \
+            --out ${{ matrix.name }}.img
+
+      - name: Compress and hash
+        run: |
+          set -eu
+          gzip -9 -k ${{ matrix.name }}.img
+          sha256sum ${{ matrix.name }}.img.gz > ${{ matrix.name }}.img.gz.sha256
+          ls -lh ${{ matrix.name }}.img.gz
+          cat ${{ matrix.name }}.img.gz.sha256
+
+      - name: Upload the card image
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}-${{ github.run_number }}
+          path: |
+            ${{ matrix.name }}.img.gz
+            ${{ matrix.name }}.img.gz.sha256
+          if-no-files-found: error

@@ -1,0 +1,47 @@
+[Unit]
+Description=A3: bring up MT6631 CONSYS WiFi (wmt_loader + wmt_launcher contract)
+# The connectivity drivers are built into the kernel, so /dev/wmtdetect, /dev/stpwmt
+# and /dev/wmtWifi all exist by the time this runs.
+#
+# This used to sit before sysinit.target with DefaultDependencies=no, which meant the
+# power-on ran while the root filesystem was still settling and the firmware was checked
+# with a ConditionPathExists that made the unit skip silently when anything was missing.
+# A WiFi power-on takes tens of seconds, so it belongs after the system is up rather than
+# blocking sysinit - NetworkManager starts at multi-user too and will simply see wlan0
+# appear a few seconds later.
+After=local-fs.target systemd-udevd.service
+ConditionPathExists=/dev/wmtdetect
+ConditionPathExists=/usr/sbin/a3wcn
+# The NVRAM image carries the per-device MAC, country code and 5G capability flag; without
+# it the driver still powers up but runs with defaults (random MAC, 2.4 GHz only). Missing
+# NVRAM is a reason to complain in the journal, not a reason to skip the unit.
+AssertPathExists=/lib/firmware/WMT_SOC.cfg
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Every step needs a deadline: the power-on write spans CONSYS power-up, the ROM patch
+# download, the WLAN probe and the firmware start.
+TimeoutStartSec=220s
+TimeoutStopSec=20s
+
+# cfg80211 is a module, as it is in the distribution kernel: that is what makes it initialise
+# after the root filesystem is mounted, where /lib/firmware/regulatory.db exists. Loading the
+# WLAN driver pulls it in through depmod's dependency list.
+ExecStartPre=/sbin/modprobe -q cfg80211
+ExecStartPre=/sbin/modprobe -q wlan_drv_gen3
+
+# a3wcn bringup is the userspace half of the stock Android stack:
+#   GET_SOC_CHIP_ID -> SET_CHIP_ID(0x6771) -> MODULE_CLEANUP -> DO_MODULE_INIT
+#   open /dev/stpwmt, SET_STP_MODE(0x23 = STP_BTIF_FULL), answer srh_patch
+#   WR-BUF:NVRAM (1024-byte record, trimmed from the 1026-byte /lib/firmware/APRDEB_WIFI)
+#   write("1") to /dev/wmtWifi - power on, patch, probe
+# The srh_patch answerer has to be running first: the driver asks for the patch list
+# synchronously inside that blocking write and stalls without a listener.
+ExecStart=/usr/bin/timeout 200 /usr/sbin/a3wcn bringup -f /lib/firmware -t 150s
+# Power the function down on stop so a restart starts from a known state. The leading '-'
+# keeps a failed power-off from failing the unit.
+ExecStop=-/usr/sbin/a3wcn off
+
+[Install]
+WantedBy=multi-user.target

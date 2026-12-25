@@ -1,0 +1,108 @@
+name: Build fnOS trim_acl_shim kmod
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'fnnas/kmod/**'
+      - 'configs/config-mainline-*'
+      - '.github/workflows/build-trim-acl-shim.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trim-acl-shim-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-kmod:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout mt6771-ci
+        uses: actions/checkout@v4
+
+      - name: Checkout kernel tree
+        uses: actions/checkout@v4
+        with:
+          repository: kesry/mt6771-kernel
+          ref: padt00-v6.18.58
+          path: kernel
+
+      - name: Install cross toolchain and module build deps
+        run: |
+          set -eu
+          # 与 build.yml 一致：使用官方 ubuntu archive，避开镜像站限速
+          sudo sed -i -E \
+            -e 's|https?://[a-z0-9.-]*archive\.ubuntu\.com|http://archive.ubuntu.com|g' \
+            -e 's|https?://[a-z0-9.-]*security\.ubuntu\.com|http://security.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list 2>/dev/null || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev xz-utils \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross \
+            kmod patch curl ca-certificates python3
+
+      - name: Prepare kernel headers
+        env:
+          KVER: 6.18.58
+        run: |
+          set -euo pipefail
+          SRC="$PWD/kernel"
+          CROSS=aarch64-linux-gnu-
+          # 必须直接使用实机运行内核的完整 .config：不同 CONFIG_* 会改变 struct super_block
+          # 等结构体成员偏移（仅 arm64 defconfig 编译会导致 sb->s_xattr 读错位）。
+          cp "configs/config-mainline-$KVER" "$SRC/.config"
+          "$SRC/scripts/config" --file "$SRC/.config" \
+            -e SMP -e PREEMPT -e MOD_UNLOAD \
+            -d PREEMPT_NONE -d PREEMPT_VOLUNTARY -d PREEMPT_DYNAMIC \
+            --set-str LOCALVERSION "" -d LOCALVERSION_AUTO \
+            -d MODVERSIONS -d MODULE_SIG -d MODULE_SIG_ALL -d MODULE_SIG_FORCE \
+            -e FS_POSIX_ACL -e EXT4_FS_POSIX_ACL -e TMPFS_POSIX_ACL
+          : > "$SRC/.scmversion"
+          make -C "$SRC" ARCH=arm64 CROSS_COMPILE="$CROSS" olddefconfig
+          # 确认与实机 vermagic 配置项一致（尤其 MODVERSIONS 不能开启）
+          grep -q '^CONFIG_PREEMPT=y' "$SRC/.config"
+          grep -q '^# CONFIG_MODVERSIONS is not set' "$SRC/.config"
+          make -C "$SRC" ARCH=arm64 CROSS_COMPILE="$CROSS" -j"$(nproc)" modules_prepare scripts
+
+      - name: Build trim_acl_shim.ko and package zip
+        run: |
+          set -euo pipefail
+          SRC="$PWD/kernel"
+          CROSS=aarch64-linux-gnu-
+          rm -rf work/kmod-src
+          cp -a fnnas/kmod work/kmod-src
+          # 外部模块单独编译没有全量内核 Module.symvers；modpost 的 undefined 指内核导出符号，
+          # 在目标机 insmod 时解析，因此开启 KBUILD_MODPOST_WARN=1 让 modpost 生成 .ko。
+          make -C "$SRC" ARCH=arm64 CROSS_COMPILE="$CROSS" \
+            M="$PWD/work/kmod-src" KBUILD_MODPOST_WARN=1 modules
+
+          KO="work/kmod-src/trim_acl_shim.ko"
+          VM=$(modinfo -F vermagic "$KO")
+          echo "built module vermagic: $VM"
+          case "$VM" in
+            "6.18.58 SMP preempt mod_unload aarch64") ;;
+            *) echo "::error::unexpected vermagic: $VM"; exit 1 ;;
+          esac
+
+          mkdir -p work/stage
+          cp "$KO" work/stage/trim_acl_shim.ko
+          cp work/kmod-src/install-trim-acl.sh work/stage/install-trim-acl.sh
+          cp work/kmod-src/sync-trimacl-posix.sh work/stage/sync-trimacl-posix.sh
+          chmod 755 work/stage/install-trim-acl.sh work/stage/sync-trimacl-posix.sh
+
+          python3 -c 'import zipfile; z=zipfile.ZipFile("trim-acl-shim.zip","w",zipfile.ZIP_DEFLATED); [z.write("work/stage/"+f, f) for f in ["trim_acl_shim.ko","install-trim-acl.sh","sync-trimacl-posix.sh"]]; z.close()'
+          ls -lh trim-acl-shim.zip
+
+      - name: Upload trim-acl-shim.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: trim-acl-shim
+          path: trim-acl-shim.zip
+          if-no-files-found: error
+          retention-days: 30
