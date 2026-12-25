@@ -19,19 +19,6 @@ on:
       - 'README.md'
   pull_request:
   workflow_dispatch:
-    inputs:
-      esp_embed_kernel:
-        description: "Pack the A3 kernel into the ESP as a rollback entry"
-        type: boolean
-        default: true
-      build_kernel:
-        description: "Build the A3 mainline kernel (slow, ~30 min)"
-        type: boolean
-        default: false
-      build_rootfs:
-        description: "Build a flashable fnOS rootfs with our kernel (slow)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -785,9 +772,6 @@ jobs:
           if-no-files-found: error
 
   kernel:
-    # Off by default: the kernel only changes when its patches or config do.
-    # Start the workflow manually and tick the build_kernel box to build it.
-    if: true   # TEMPORARY force: kernel
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
