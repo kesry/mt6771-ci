@@ -37,7 +37,7 @@
 | `kernel` | 下载 `linux-6.18.58.tar.xz` 再打 `kernel/6.18/patches` | 直接检出 `mt6771-kernel` 分支 `padt00-v<版本>` 编译 | 不再打补丁 |
 | `rootfs` | fnnas / debian / alpine 矩阵 | 同矩阵；Debian/Alpine 直接安装内核和固件到 rootfs | `/lib/firmware` 打包前有断言检查 |
 | `disk` | 三个 GPT 卡镜像 | 同原 CI | CI 已通过 |
-| `build-trim-acl-shim.yml` | 解包上游 tarball + 快照配置 | 检出内核分支 + 更新后的快照配置 | 迁移后首跑失败（缺 `mkdir -p work`），已修复并待重跑验证 |
+| `build-trim-acl-shim.yml` | 解包上游 tarball + 快照配置 | 检出内核分支 + 更新后的快照配置 | 已跑通（run `51799027968`），vermagic 为 `6.18.58 SMP preempt mod_unload aarch64` |
 | 触发方式 | 本仓 push / PR / dispatch | 本仓 push / PR / dispatch；dispatch 支持 `kernel_ref` / `edk2_ref` | 子仓 push 不会自动触发主仓 CI（见第 3 节） |
 
 ## 3. 与旧项目相比仍然存在的功能差异 / 缺口
