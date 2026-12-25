@@ -7,9 +7,9 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 内核树 | `mt6771-kernel` 的 `padt00-v6.18.58` 分支：Linux 6.18.58 上游基线 + 6.18 板级补丁 + connectivity/ccci/vpu + `a3_defconfig`（HEAD `1222865`） |
-| UEFI | `edk2` 仓库已迁入 `Platform/`、`Silicon/`、`BootShim/`、`Patches/`、`Common/` 子模块与 edk2 工具（HEAD `1351cb9`） |
-| CI | `mt6771-ci` 已迁入 `Tools/`、`docs/`、`configs/`、`fnnas/kmod/`、`tools/`；`build.yml` 与 `build-trim-acl-shim.yml` 已按三仓布局改写（HEAD `e250d50`） |
+| 内核树 | `mt6771-kernel` 的 `padt00-v6.18.58` 分支：Linux 6.18.58 上游基线 + 6.18 板级补丁 + connectivity/ccci/vpu + `a3_defconfig` |
+| UEFI | `edk2` 仓库已迁入 `Platform/`、`Silicon/`、`BootShim/`、`Patches/`、`Common/` 子模块与 edk2 工具 |
+| CI | `mt6771-ci` 已迁入 `Tools/`、`docs/`、`configs/`、`fnnas/kmod/`、`tools/`；`build.yml` 与 `build-trim-acl-shim.yml` 已按三仓布局改写 |
 | 待办 | GitHub Actions 尚未实跑；首次运行后按日志修正路径/依赖 |
 
 ## CI job
