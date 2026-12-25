@@ -10,7 +10,7 @@
 | 内核树 | `mt6771-kernel`：`padt00-v6.18.58`（默认构建线）与 `padt00-v6.12.115`（旧 6.12 参考线，完整内核树） |
 | UEFI | `edk2` 仓库已迁入 `Platform/`、`Silicon/`、`BootShim/`、`Patches/`、`Common/` 子模块与 edk2 工具 |
 | CI | `mt6771-ci` 已迁入 `Tools/`、`docs/`、`configs/`、`fnnas/kmod/`、`tools/`；`build.yml` 与 `build-trim-acl-shim.yml` 已按三仓布局改写 |
-| 最新 CI | `build.yml` 多次全绿（`51773690341`、`51783250200`、`51794138872` 等）；`build-trim-acl-shim.yml` 已跑通（run `51799027968`，vermagic `6.18.58 SMP preempt mod_unload aarch64`） |
+| 最新 CI | `build.yml` 多次全绿（`51773690341`、`51783250200`、`51794138872`、`51801077781` 等；最新一次提交 `9c3a012` 全部 10 个 job 通过，内核版本名干净为 `6.18.58`）；`build-trim-acl-shim.yml` 已跑通（run `51799027968`，vermagic `6.18.58 SMP preempt mod_unload aarch64`） |
 | 与旧仓库对比 | 详见 [repo-comparison.md](repo-comparison.md)：2195 个旧 tracked 条目中仅 `docs/security.md`（凭据说明）按安全规则有意不迁入，其余代码/配置/日志/文档全部有去向 |
 
 ## CI job
