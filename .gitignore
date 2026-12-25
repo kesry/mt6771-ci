@@ -27,3 +27,6 @@ Thumbs.db
 # ==== Python 缓存 ====
 __pycache__/
 *.pyc
+
+# 迁入的历史 CI 参考日志允许入库
+!docs/ci/*.log
