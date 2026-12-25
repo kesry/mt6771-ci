@@ -10,7 +10,9 @@ OPPO A3 2018（PADT00，MediaTek MT6771 / Helio P60，4×Cortex-A73 + 4×Cortex-
 
 > 当前状态（2026-12-25）：`Tools/`、`fnnas/kmod/`、`tools/`、`configs/`、`docs/` 和
 > `.github/workflows/` 已从旧单仓 [kesry/edk2-mt6771](https://github.com/kesry/edk2-mt6771) 迁入，
-> 并已按三仓布局改写 CI（`build.yml` 与 `build-trim-acl-shim.yml`）；尚未在 GitHub Actions 上实跑验证。
+> 并已按三仓布局改写 CI（`build.yml` 与 `build-trim-acl-shim.yml`）。首次运行
+> `51773690341` 全部 job 通过：`build`、`esp`、`wifi-userspace`、`kernel`、
+> `rootfs`（fnnas / debian / alpine）、`disk`（alpine / debian / fnnas）。
 > 旧文档里的路径映射见下方“旧文档路径映射”。
 
 ## 目录

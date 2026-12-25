@@ -10,18 +10,18 @@
 | 内核树 | `mt6771-kernel` 的 `padt00-v6.18.58` 分支：Linux 6.18.58 上游基线 + 6.18 板级补丁 + connectivity/ccci/vpu + `a3_defconfig` |
 | UEFI | `edk2` 仓库已迁入 `Platform/`、`Silicon/`、`BootShim/`、`Patches/`、`Common/` 子模块与 edk2 工具 |
 | CI | `mt6771-ci` 已迁入 `Tools/`、`docs/`、`configs/`、`fnnas/kmod/`、`tools/`；`build.yml` 与 `build-trim-acl-shim.yml` 已按三仓布局改写 |
-| 待办 | GitHub Actions 尚未实跑；首次运行后按日志修正路径/依赖 |
+| 首次 CI | run `51773690341`（2026-12-25）全部 job 通过：`build`、`esp`、`wifi-userspace`、`kernel`、`rootfs` ×3、`disk` ×3 |
 
 ## CI job
 
 | Job | 作用 | 状态 |
 | --- | --- | --- |
-| `build` | 编译 UEFI（`edk2/`）与调试工具 | 已改写，待实跑 |
-| `esp` | 用 `edk2/Tools/mkesp*.sh` 构建 rEFInd ESP | 已改写，待实跑 |
-| `wifi-userspace` | 构建 `a3wcn` 用户态包 | 已改写，待实跑 |
-| `kernel` | 从 `mt6771-kernel` 分支构建内核与 `/boot` 包 | 已改写，待实跑 |
-| `rootfs` | fnOS / Debian / Alpine rootfs 矩阵 | 已改写，待实跑 |
-| `disk` | GPT 卡镜像 | 已改写，待实跑 |
+| `build` | 编译 UEFI（`edk2/`）与调试工具 | 已通过（run `51773690341`） |
+| `esp` | 用 `edk2/Tools/mkesp*.sh` 构建 rEFInd ESP | 已通过（run `51773690341`） |
+| `wifi-userspace` | 构建 `a3wcn` 用户态包 | 已通过（run `51773690341`） |
+| `kernel` | 从 `mt6771-kernel` 分支构建内核与 `/boot` 包 | 已通过（run `51773690341`） |
+| `rootfs` | fnOS / Debian / Alpine rootfs 矩阵 | 已通过（run `51773690341`） |
+| `disk` | GPT 卡镜像 | 已通过（run `51773690341`） |
 
 ## 设备专属文件
 
@@ -34,7 +34,6 @@
 
 ## 下一步
 
-1. 在 GitHub Actions 上手动 dispatch `build.yml`，按日志修正首次运行问题。
-2. 验证 `kernel` job 从 `padt00-v6.18.58` 构建、`build` job 从 `edk2/` 构建的路径是否完整。
-3. 根据实跑结果更新各 job 的 artifact 名称与 README。
-4. 把剩余旧文档里的旧路径按根目录“旧文档路径映射”逐篇修正。
+1. 首次 CI 已全绿；后续改动继续跑 `build.yml` 回归。
+2. 把剩余旧文档里的旧路径按根目录“旧文档路径映射”逐篇修正。
+3. 视需要补充 Release 流程与 `padt00-v<版本>` 新分支。
