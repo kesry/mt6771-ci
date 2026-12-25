@@ -177,6 +177,12 @@ fi
     --disable MTK_WCN_GEN3 \
     --disable MTK_WCN_BT_HCI
 
+# Keep `uname -r` exactly $KVER (e.g. 6.18.58), not 6.18.58-g<sha> when building
+# from a git checkout: out-of-tree modules such as trim_acl_shim match vermagic.
+"$SRC/scripts/config" --file "$SRC/.config" \
+    --set-str LOCALVERSION "" \
+    --disable LOCALVERSION_AUTO
+
 # Hardware codec stacks: the directory is descended into unconditionally when the
 # parent symbol is on, so the parent has to agree with whether we imported the
 # sources at all. The codec drivers stay modules - but scpsys is built in: the
@@ -210,6 +216,7 @@ fi
 # Not embedded: cfg80211 is a module now, so it loads regulatory.db from /lib/firmware after the
 # root filesystem is up - the same way the distribution kernel does it. The files still ship with
 # the bundle so they are in place.
+: > .scmversion
 make ARCH=arm64 CC="$KCC" CROSS_COMPILE="$CROSS_COMPILE" olddefconfig
 for sym in MTK_COMBO MTK_COMBO_CHIP_CONSYS_6771 MTK_BTIF; do
   grep -E "^CONFIG_${sym}=(y|m)$" "$SRC/.config" >/dev/null \

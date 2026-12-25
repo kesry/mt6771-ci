@@ -8,7 +8,10 @@
 # Reference at $REF (default /workspace/test/ref-a10), pinned in docs/wifi.md.
 set -u
 REF=${REF:-/workspace/test/ref-a10}
-OURS=$(cd "$(dirname "$0")/.." && pwd)/kernel/6.18/connectivity
+SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+KERNEL_SRC=${KERNEL_SRC:-$SELF_ROOT/kernel}
+OURS=${OURS:-$KERNEL_SRC/drivers/misc/mediatek-connectivity}
+[ -d "$OURS" ] || OURS=$SELF_ROOT/kernel/6.18/connectivity
 A10=$REF/drivers/misc/mediatek
 TMP=$(mktemp -d) || exit 1
 trap 'rm -rf "$TMP"' EXIT

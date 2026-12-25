@@ -25,8 +25,8 @@
 #   Tools/vendor-shim-test.sh vpu --clean    # throw the scratch tree away first
 #
 # Environment:
-#   KSRC   kernel source tree     (default: ./work/linux-6.18.58)
-#   BDIR   scratch build root     (default: /workspace/vendor-build)
+#   KSRC   kernel source tree     (default: ./kernel, i.e. a mt6771-kernel checkout)
+#   BDIR   scratch build root     (default: ./temp/vendor-build)
 #   REF    reference vendor tree  (default: /workspace/test/ref-a10)
 #   JOBS   make parallelism       (default: nproc)
 #
@@ -34,11 +34,12 @@
 set -eu
 
 SELF_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-KSRC=${KSRC:-$SELF_ROOT/work/linux-6.18.58}
-BDIR=${BDIR:-/workspace/vendor-build}
+KSRC=${KSRC:-$SELF_ROOT/kernel}
+BDIR=${BDIR:-$SELF_ROOT/temp/vendor-build}
 REF=${REF:-/workspace/test/ref-a10}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
-VENDOR=$SELF_ROOT/kernel/6.18/vpu
+VENDOR=${VENDOR:-$KSRC/drivers/misc/mediatek-a3codec}
+[ -d "$VENDOR" ] || VENDOR=$SELF_ROOT/kernel/6.18/vpu
 COMPAT=$VENDOR/compat
 
 STACKS=""
@@ -56,13 +57,18 @@ done
 
 if [ ! -f "$KSRC/.config" ]; then
   echo "== $KSRC is not configured; running a3_defconfig ==" >&2
-  ( cd "$KSRC" && . /workspace/toolchain/env.sh && make ARCH=arm64 a3_defconfig >/dev/null )
+  if [ -f /workspace/toolchain/env.sh ]; then . /workspace/toolchain/env.sh; fi
+  make -C "$KSRC" ARCH=arm64 ${CROSS_COMPILE:+CROSS_COMPILE="$CROSS_COMPILE"} a3_defconfig >/dev/null
 fi
 
-# The toolchain is unpacked Debian arm64 packages (no root on this host), so the
-# host compiler and the target compiler are the same binary.
-. /workspace/toolchain/env.sh
-command -v "$CC" >/dev/null || { echo "no compiler ($CC); check /workspace/toolchain/env.sh" >&2; exit 1; }
+# Source the host-local toolchain env only when it exists; otherwise use the
+# system compiler selected by CC / CROSS_COMPILE.
+if [ -f /workspace/toolchain/env.sh ]; then
+  . /workspace/toolchain/env.sh
+fi
+if [ -n "${CC:-}" ]; then
+  command -v "$CC" >/dev/null || { echo "no compiler ($CC)" >&2; exit 1; }
+fi
 
 build_stack() {
   stack=$1

@@ -18,7 +18,15 @@
 const fs = require("fs");
 const path = require("path");
 
-const SRC = path.join(__dirname, "..", "kernel/6.18/vpu/vendor/clk/clk-mt6771.c");
+const KERNEL_SRC = process.env.KERNEL_SRC || path.join(__dirname, "..", "kernel");
+let SRC = path.join(KERNEL_SRC, "drivers/misc/mediatek-a3codec/vendor/clk/clk-mt6771.c");
+if (!fs.existsSync(SRC)) {
+  SRC = path.join(__dirname, "..", "kernel/6.18/vpu/vendor/clk/clk-mt6771.c");
+}
+if (!fs.existsSync(SRC)) {
+  console.error(`vendor clk-mt6771.c not found (tried ${KERNEL_SRC}/drivers/misc/mediatek-a3codec/vendor/clk/clk-mt6771.c); set KERNEL_SRC to a mt6771-kernel checkout`);
+  process.exit(1);
+}
 const src = fs.readFileSync(SRC, "utf8");
 
 /* Join continuation lines so one entry is one string. */

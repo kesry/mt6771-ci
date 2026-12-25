@@ -51,8 +51,12 @@ Job 与产物：
 | `rootfs` | `a3-rootfs-{uefi,debian,alpine}-simg-<run>`、`a3-rootfs-{uefi,debian,alpine}-img-<run>` | fnOS / Debian / Alpine rootfs 镜像 |
 | `disk` | `a3-disk-<flavor>-<run>` | 可写卡镜像（GPT + rootfs，`.img.gz`） |
 
-`build.yml` 在 mt6771-ci 的 `main` 推送或手动 `workflow_dispatch` 时运行；mt6771-kernel / edk2
-仓库单独更新不会自动触发它，需要在本仓库手动 dispatch（或推一个提交触发）。
+`build.yml` 在 mt6771-ci 的 `main` 推送或手动 `workflow_dispatch` 时运行（手动 dispatch 可指定
+`kernel_ref`、`edk2_ref`，默认 `padt00-v6.18.58` 和 `main`）；mt6771-kernel / edk2 仓库单独更新不会自动
+触发它，需要在本仓库手动 dispatch（或推一个提交触发）。
+
+另一个工作流 `build-trim-acl-shim.yml` 单独编译 `fnnas/kmod/trim_acl_shim.c` 并上传 `trim-acl-shim` zip
+artifact，与 `build.yml` 相互独立。
 
 rootfs 的 flavor 与文件名：
 
@@ -272,6 +276,9 @@ dmesg | grep -i nvram
 确认 `/lib/firmware/APRDEB_WIFI` 是 1026 字节且属主为 root。
 
 ## 旧文档路径映射
+
+与旧单仓 [kesry/edk2-mt6771](https://github.com/kesry/edk2-mt6771) 的逐项差异（含未迁入文件、功能差异与
+原因）见 [`docs/repo-comparison.md`](docs/repo-comparison.md)。
 
 `docs/` 里的文档来自旧单仓 `edk2-mt6771`，部分路径仍按旧布局书写。在新三仓布局中：
 

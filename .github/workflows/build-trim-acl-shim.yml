@@ -8,6 +8,11 @@ on:
       - 'configs/config-mainline-*'
       - '.github/workflows/build-trim-acl-shim.yml'
   workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: "mt6771-kernel branch/tag to build against"
+        type: string
+        default: "padt00-v6.18.58"
 
 permissions:
   contents: read
@@ -28,7 +33,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: kesry/mt6771-kernel
-          ref: padt00-v6.18.58
+          ref: ${{ inputs.kernel_ref || 'padt00-v6.18.58' }}
           path: kernel
 
       - name: Install cross toolchain and module build deps
@@ -75,6 +80,7 @@ jobs:
           set -euo pipefail
           SRC="$PWD/kernel"
           CROSS=aarch64-linux-gnu-
+          mkdir -p work
           rm -rf work/kmod-src
           cp -a fnnas/kmod work/kmod-src
           # 外部模块单独编译没有全量内核 Module.symvers；modpost 的 undefined 指内核导出符号，

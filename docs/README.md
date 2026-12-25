@@ -22,6 +22,7 @@ CI 产物里。换机或想用本机 MAC 时，按根目录 `README.md` 的“�
 | 主题 | 文档 |
 | --- | --- |
 | 进度与下一步 | [0-progress.md](0-progress.md) |
+| 与旧单仓 edk2-mt6771 的差异清单 | [repo-comparison.md](repo-comparison.md) |
 | 启动流程、内核安装到 rootfs、分区布局 | [boot-flow.md](boot-flow.md) |
 | 构建与 CI | [build.md](build.md) |
 | eMMC / HS400 / 写保护区 | [emmc-timing.md](emmc-timing.md) |
