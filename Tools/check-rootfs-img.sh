@@ -66,6 +66,13 @@ else
             bad "/$f missing"
         fi
     done
+    for f in lib/firmware/WMT_SOC.cfg lib/firmware/WIFI_RAM_CODE_6759 lib/firmware/APRDEB_WIFI; do
+        if [ -f "$MNT/$f" ]; then
+            ok "/$f present ($(stat -c %s "$MNT/$f") bytes)"
+        else
+            bad "/$f missing"
+        fi
+    done
 
     if [ -f "$MNT/boot/Image" ]; then
         # Sparse is a layout problem, not a content problem: mke2fs -d punches

@@ -83,9 +83,11 @@ rfs_umount_pseudo() {
 }
 
 # --- kernel bundle ---------------------------------------------------------
-# Unpack a3-kernel-boot.tar.gz into a scratch dir and install it into the rootfs
-# using the bundle's own install.sh, which is the single source of truth for
-# where the kernel, DTB, modules and firmware go.
+# Unpack a3-kernel-boot.tar.gz and install it directly into the rootfs tree.
+#
+# The bundle's own install.sh is for updating a kernel on an already installed
+# system; rootfs image builders install the files straight into $root here,
+# including /lib/firmware (so the WiFi files ship inside the image itself).
 #
 #   rfs_install_kernel <root> <bundle.tar.gz> <systemd|openrc>
 rfs_install_kernel() {
@@ -93,12 +95,64 @@ rfs_install_kernel() {
     bundle=$2
     init=$3
     [ -f "$bundle" ] || rfs_die "kernel bundle not found: $bundle"
+    [ -d "$root" ] || rfs_die "rootfs directory not found: $root"
 
     kb=$(mktemp -d)
     tar -C "$kb" -xzf "$bundle"
-    rfs_log "installing the kernel bundle into the rootfs (init: $init)"
-    # install.sh is sh, and runs on the host - no qemu needed.
-    ( cd "$kb" && sh ./install.sh --init="$init" "$root" )
+    ver=$(ls -d "$kb"/lib/modules/*/ 2>/dev/null | head -1 | xargs basename)
+    [ -n "$ver" ] || rfs_die "no lib/modules/<ver> in kernel bundle"
+    rfs_log "installing kernel $ver and firmware directly into the rootfs (init: $init)"
+
+    mkdir -p "$root/boot" "$root/lib/modules"
+    cp "$kb/boot/Image" "$root/boot/Image"
+    cp "$kb/boot/a3.dtb" "$root/boot/a3.dtb"
+    if [ -f "$kb/boot/refind_linux.conf" ]; then cp "$kb/boot/refind_linux.conf" "$root/boot/refind_linux.conf"; fi
+    if [ -f "$kb/boot/a3-padt00.dtb" ]; then cp "$kb/boot/a3-padt00.dtb" "$root/boot/a3-padt00.dtb"; fi
+    if [ -f "$kb/boot/config-$ver" ]; then cp "$kb/boot/config-$ver" "$root/boot/"; fi
+    if [ -f "$kb/boot/System.map-$ver" ]; then cp "$kb/boot/System.map-$ver" "$root/boot/"; fi
+
+    rm -rf "$root/lib/modules/$ver"
+    cp -a "$kb/lib/modules/$ver" "$root/lib/modules/"
+
+    # WiFi firmware into /lib/firmware. Replace dangling distro symlinks (such
+    # as regulatory.db -> /etc/alternatives/...) outright before copying.
+    if [ -d "$kb/firmware" ]; then
+        mkdir -p "$root/lib/firmware"
+        for f in "$kb"/firmware/*; do
+            [ -f "$f" ] || continue
+            b=$(basename "$f")
+            rm -f "$root/lib/firmware/$b"
+            cp -a "$f" "$root/lib/firmware/$b"
+        done
+        rfs_log "installed firmware: $(ls "$root/lib/firmware" | tr '\n' ' ')"
+    fi
+
+    mkdir -p "$root/lib/modules/$ver/extra"
+    if [ -f "$kb/tools/a3_peek.ko" ]; then cp "$kb/tools/a3_peek.ko" "$root/lib/modules/$ver/extra/"; fi
+    if [ -f "$kb/pinctrl/a3-pinctrl-msdc1.ko" ]; then cp "$kb/pinctrl/a3-pinctrl-msdc1.ko" "$root/lib/modules/$ver/extra/"; fi
+    if [ -f "$kb/fnnas/trim_acl_shim.ko" ]; then install -D -m 0644 "$kb/fnnas/trim_acl_shim.ko" "$root/opt/fnnas/trim_acl_shim.ko"; fi
+
+    if command -v depmod >/dev/null 2>&1; then
+        depmod -b "$root" "$ver" || rfs_die "depmod failed for $ver"
+    fi
+
+    if [ -f "$kb/a3wcn" ]; then
+        install -D -m 0755 "$kb/a3wcn" "$root/usr/sbin/a3wcn"
+    fi
+    case "$init" in
+        systemd)
+            install -D -m 0644 "$kb/services/a3-wifi.service" "$root/etc/systemd/system/a3-wifi.service"
+            mkdir -p "$root/etc/systemd/system/sysinit.target.wants"
+            ln -sf ../a3-wifi.service "$root/etc/systemd/system/sysinit.target.wants/a3-wifi.service"
+            ;;
+        openrc)
+            install -D -m 0755 "$kb/services/a3-wifi.openrc" "$root/etc/init.d/a3-wifi"
+            mkdir -p "$root/etc/runlevels/default"
+            ln -sf /etc/init.d/a3-wifi "$root/etc/runlevels/default/a3-wifi"
+            ;;
+        *) rfs_die "unknown init system: $init" ;;
+    esac
+
     rm -rf "$kb"
 }
 
@@ -668,6 +722,13 @@ rfs_verify() {
     for p in boot/Image boot/a3.dtb lib/modules sbin/init; do
         if [ ! -e "$root/$p" ]; then
             rfs_warn "missing in the image: /$p"
+            bad=1
+        fi
+    done
+    # WiFi firmware must ship inside /lib/firmware of the image itself.
+    for f in lib/firmware/WMT_SOC.cfg lib/firmware/WIFI_RAM_CODE_6759 lib/firmware/APRDEB_WIFI; do
+        if [ ! -f "$root/$f" ]; then
+            rfs_warn "missing WiFi firmware in the image: /$f"
             bad=1
         fi
     done

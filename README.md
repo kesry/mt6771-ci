@@ -64,8 +64,13 @@ rootfs 的 flavor 与文件名：
 
 ## 手动把需要的文件解包进 rootfs
 
-CI 已经能直接出 rootfs 镜像；如果只想在**现有 rootfs**里更新内核、模块、固件或 WiFi 用户态，
-可以按下面步骤自己解包并安装。整个过程需要 root 权限（要保留文件属主、setuid 位和 systemd 单元）。
+CI 出的 `a3-rootfs-*.img` 镜像**已经把内核、模块和 `/lib/firmware` 下的 WiFi 文件装好了**：
+rootfs 构建脚本（`Tools/rootfs-lib.sh` 的 `rfs_install_kernel` 与 `build-rootfs-uefi.sh`）
+直接解包内核 bundle 并把 `firmware/` 拷进 rootfs 的 `/lib/firmware/`，并在打包前检查这些文件存在。
+
+`a3-kernel-boot.tar.gz` 里的 `install.sh` 主要是给**后续在已安装的系统里更新内核包**用的。
+如果你想自己把需要的文件解包进 rootfs（不跑 `install.sh`），按下面步骤手动拷贝即可。
+整个过程需要 root 权限（要保留文件属主、setuid 位和 systemd 单元）。
 
 ### 1. 准备文件
 
@@ -75,12 +80,11 @@ CI 已经能直接出 rootfs 镜像；如果只想在**现有 rootfs**里更新�
 | --- | --- | --- |
 | `a3-kernel-boot.tar.gz` | `kernel-boot-<run>` | 内核、DTB、模块、固件、`install.sh` |
 | `a3-wifi-userspace-<ver>.tar.gz` | `a3-wifi-userspace-<run>` | 可选：只更新 `a3wcn` 与 WiFi 服务 |
-| `a3-rootfs-<flavor>.img` 或 `.simg` | `a3-rootfs-<flavor>-img-<run>` / `-simg-<run>` | 要修改的 rootfs |
+| `a3-rootfs-<flavor>.img` 或 `.simg` | `a3-rootfs-<flavor>-img-<run>` / `-simg-<run>` | 要修改的 rootfs（CI 镜像已装好内核与 `/lib/firmware`） |
 | `a3-disk-<flavor>.img.gz` | `a3-disk-<flavor>-<run>` | 直接写 microSD 的卡镜像 |
 | `APRDEB_WIFI` | 可选：**从你自己的手机提取** | 覆盖 CI 自带的 WiFi 校准（MAC / 国家码 / 功率表 / 5G 能力位），见下一节 |
 
-> rootfs 镜像本身不带内核时，先安装 `a3-kernel-boot.tar.gz`；WiFi 用户态包不包含固件，
-> 固件由内核包安装到 `/lib/firmware`。
+> WiFi 用户态包不包含固件；`/lib/firmware` 下的固件随内核 bundle 一起分发。
 
 ### 2. 解包 rootfs 镜像
 
@@ -113,14 +117,51 @@ debugfs -R "ls -l /boot" a3-rootfs-debian.img
 debugfs -R "dump /boot/Image /tmp/Image" a3-rootfs-debian.img
 ```
 
-### 3. 解包内核包并安装
+### 3. 手动解包内核包到 rootfs（不跑 `install.sh`）
+
+解包 `a3-kernel-boot.tar.gz` 后，直接按目录对应关系拷进已挂载的 rootfs：
 
 ```sh
+mkdir -p kernel-bundle
 tar -xzf a3-kernel-boot.tar.gz -C kernel-bundle
-cd kernel-bundle
-sudo ./install.sh --init=systemd /mnt/rootfs     # Debian / fnOS
+
+# 1) /lib/firmware：把固件（含 WiFi 校准文件）拷进 rootfs 的 /lib/firmware
+sudo mkdir -p /mnt/rootfs/lib/firmware
+sudo cp -a kernel-bundle/firmware/. /mnt/rootfs/lib/firmware/
+
+# 2) /boot 与 /lib/modules
+VER=$(ls kernel-bundle/lib/modules | head -1)
+sudo cp -a kernel-bundle/boot/. /mnt/rootfs/boot/
+sudo mkdir -p /mnt/rootfs/lib/modules
+sudo cp -a "kernel-bundle/lib/modules/$VER" /mnt/rootfs/lib/modules/
+sudo depmod -b /mnt/rootfs "$VER"
+
+# 3) WiFi 用户态与开机服务
+sudo install -D -m 0755 kernel-bundle/a3wcn /mnt/rootfs/usr/sbin/a3wcn
+# systemd（Debian / fnOS）：
+sudo install -D -m 0644 kernel-bundle/services/a3-wifi.service /mnt/rootfs/etc/systemd/system/a3-wifi.service
+sudo mkdir -p /mnt/rootfs/etc/systemd/system/sysinit.target.wants
+sudo ln -sf ../a3-wifi.service /mnt/rootfs/etc/systemd/system/sysinit.target.wants/a3-wifi.service
+# OpenRC（Alpine）改用：
+# sudo install -D -m 0755 kernel-bundle/services/a3-wifi.openrc /mnt/rootfs/etc/init.d/a3-wifi
+# sudo mkdir -p /mnt/rootfs/etc/runlevels/default
+# sudo ln -sf /etc/init.d/a3-wifi /mnt/rootfs/etc/runlevels/default/a3-wifi
+```
+
+检查固件是否到位：
+
+```sh
+ls -l /mnt/rootfs/lib/firmware/APRDEB_WIFI /mnt/rootfs/lib/firmware/WIFI_RAM_CODE_6759
+```
+
+### 4. 后续在系统里更新内核包（用 `install.sh`）
+
+如果 rootfs 已经在设备上跑起来，后续只是升级内核包，才用包内的 `install.sh`：
+
+```sh
+sudo ./install.sh --init=systemd /mnt/rootfs     # 对挂载的 rootfs 更新（Debian / fnOS）
 # sudo ./install.sh --init=openrc /mnt/rootfs    # Alpine
-# sudo ./install.sh /mnt/rootfs                  # auto 检测 init
+# 在设备本机直接更新当前系统：sudo ./install.sh
 ```
 
 `install.sh` 会：
@@ -139,7 +180,7 @@ sudo ./install.sh --init=systemd /mnt/rootfs     # Debian / fnOS
 sudo mv /mnt/rootfs/boot /mnt/rootfs/boot.bak
 ```
 
-### 4. 可选：单独更新 WiFi 用户态
+### 5. 可选：单独更新 WiFi 用户态
 
 内核包已经带 `a3wcn` 和 WiFi 服务；只有想单独更新用户态时才需要这一步：
 
@@ -152,7 +193,7 @@ sudo ROOT=/mnt/rootfs ./install.sh --no-start
 `install.sh` 支持 `--check`（只检查）、`--uninstall`（卸载）；在已启动的设备上直接
 `sudo ./install.sh` 会安装并启动 `a3-wifi.service`。
 
-### 5. 卸载并重新打包
+### 6. 卸载并重新打包
 
 ```sh
 sudo umount /mnt/rootfs
@@ -210,21 +251,13 @@ wc -c APRDEB_WIFI        # 应为 1026 字节
 
 ### 2. 放进 rootfs
 
-可以在安装内核包之前放进内核包，让 `install.sh` 一起安装：
-
-```sh
-cp APRDEB_WIFI kernel-bundle/firmware/APRDEB_WIFI
-sudo ./kernel-bundle/install.sh --init=systemd /mnt/rootfs
-```
-
-也可以先安装内核包，再直接放进已挂载的 rootfs：
+直接放进已挂载 rootfs 的 `/lib/firmware/`：
 
 ```sh
 sudo install -D -m 0644 APRDEB_WIFI /mnt/rootfs/lib/firmware/APRDEB_WIFI
 ```
 
-`install.sh` 不会覆盖 rootfs 里已经存在的 `/lib/firmware/APRDEB_WIFI`，所以两种顺序都可以。
-`WIFI_NVRAM`、`WIFI_CUSTOM` 是旧移植遗留，当前代码不读，不需要放。
+如果之后用内核包的 `install.sh` 更新内核，它会保留 rootfs 里已有的 `APRDEB_WIFI`，不会覆盖你的本机校准。
 
 ### 3. 验证
 
