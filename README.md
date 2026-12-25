@@ -49,6 +49,9 @@ Job 与产物：
 | `rootfs` | `a3-rootfs-{uefi,debian,alpine}-simg-<run>`、`a3-rootfs-{uefi,debian,alpine}-img-<run>` | fnOS / Debian / Alpine rootfs 镜像 |
 | `disk` | `a3-disk-<flavor>-<run>` | 可写卡镜像（GPT + rootfs，`.img.gz`） |
 
+`build.yml` 在 mt6771-ci 的 `main` 推送或手动 `workflow_dispatch` 时运行；mt6771-kernel / edk2
+仓库单独更新不会自动触发它，需要在本仓库手动 dispatch（或推一个提交触发）。
+
 rootfs 的 flavor 与文件名：
 
 | flavor | rootfs 文件名 | 说明 |
