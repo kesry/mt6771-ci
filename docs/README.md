@@ -21,6 +21,7 @@
 
 | 主题 | 文档 |
 | --- | --- |
+| 进度与下一步 | [0-progress.md](0-progress.md) |
 | 启动流程、内核安装到 rootfs、分区布局 | [boot-flow.md](boot-flow.md) |
 | 构建与 CI | [build.md](build.md) |
 | eMMC / HS400 / 写保护区 | [emmc-timing.md](emmc-timing.md) |
